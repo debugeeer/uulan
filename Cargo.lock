@@ -7656,6 +7656,7 @@ dependencies = [
  "serde_json",
  "socket2 0.5.10",
  "uulan-core",
+ "uulan-host-core",
  "uulan-mobile-ffi",
  "uulan-ui",
  "windows 0.58.0",
@@ -7667,10 +7668,23 @@ name = "uulan-core"
 version = "0.5.0"
 dependencies = [
  "anyhow",
+ "image",
  "libc",
  "serde",
  "serde_json",
  "socket2 0.5.10",
+ "windows 0.58.0",
+]
+
+[[package]]
+name = "uulan-host-core"
+version = "0.5.0"
+dependencies = [
+ "anyhow",
+ "libc",
+ "serde_json",
+ "socket2 0.5.10",
+ "uulan-core",
  "windows 0.58.0",
 ]
 

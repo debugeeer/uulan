@@ -5,7 +5,7 @@
 
 use crate::config::{CodecPref, Quality, Resolution, Settings, FPS_CHOICES};
 use crate::net::SessionInfo;
-use crate::proto::{DisplayInfo, OS_MAC, OS_WINDOWS};
+use crate::proto::{self, DisplayInfo, OS_MAC, OS_WINDOWS};
 use crate::session::SUPER_SCREENS;
 use serde_json::{json, Value};
 
@@ -264,6 +264,8 @@ fn mac_keys_for_windows(k: &str) -> String {
 pub struct Stream {
     pub host_name: String,
     pub host_os: u8,
+    /// What the host can do (proto::CAP_*): features are offered by these, not by its OS.
+    pub caps: u32,
     pub width: u32,
     pub height: u32,
     pub fps: u32,
@@ -281,6 +283,7 @@ impl Stream {
         Stream {
             host_name: i.host_name.clone(),
             host_os: i.host_os,
+            caps: i.caps,
             width: i.width,
             height: i.height,
             fps: i.fps,
@@ -325,6 +328,11 @@ impl State<'_> {
 
     fn host_os(&self) -> u8 {
         self.stream.map_or(OS_MAC, |s| s.host_os)
+    }
+
+    /// The host has `cap` (before the stream is up: assumed, the menu is rebuilt once it is).
+    fn can(&self, cap: u32) -> bool {
+        self.stream.is_none_or(|s| s.caps & cap != 0)
     }
 }
 
@@ -523,7 +531,9 @@ fn file_items(st: &State) -> Vec<Entry> {
         out.push(Entry::cmd("发送文件夹…", Cmd::SendFolder, false));
     }
     out.push(Entry::cmd("从对方下载…", Cmd::BrowseFiles, false));
-    out.push(Entry::cmd("接收对方复制的文件", Cmd::PullFiles, false));
+    if st.can(proto::CAP_FILE_PULL) {
+        out.push(Entry::cmd("接收对方复制的文件", Cmd::PullFiles, false));
+    }
     out.push(Entry::Separator);
     let cancel = Entry::cmd("取消所有传输", Cmd::CancelFiles, false);
     out.push(if st.transfers { cancel } else { cancel.disabled() });
@@ -570,10 +580,15 @@ pub fn menu(kind: MenuKind, st: &State) -> Vec<Entry> {
             out.push(Entry::Separator);
             out.push(Entry::cmd("声音", Cmd::Audio, s.audio).with_icon(Icon::Audio));
             out.push(Entry::cmd("剪贴板同步", Cmd::Clipboard, s.clipboard).with_icon(Icon::Clipboard));
-            out.push(Entry::cmd("隐私屏", Cmd::Privacy, st.privacy.cover()).with_icon(Icon::Privacy));
-            out.push(Entry::cmd("熄屏", Cmd::DisplayOff, st.privacy.dark()).with_icon(Icon::DisplayOff));
-            // A Mac host has no such monitor (its 熄屏 blacks out the displays it has).
-            if st.stream.is_some_and(|i| i.host_os == OS_WINDOWS) {
+            if st.can(proto::CAP_PRIVACY_COVER) {
+                out.push(Entry::cmd("隐私屏", Cmd::Privacy, st.privacy.cover()).with_icon(Icon::Privacy));
+            }
+            if st.can(proto::CAP_PRIVACY_DISPLAYS_OFF) {
+                out.push(Entry::cmd("熄屏", Cmd::DisplayOff, st.privacy.dark()).with_icon(Icon::DisplayOff));
+            }
+            // A host that can make a virtual monitor the viewer's size (a Mac's 熄屏 only blacks
+            // out the displays it has). Unknown before the stream: not offered.
+            if st.stream.is_some_and(|i| i.caps & proto::CAP_SUPER_SCREEN != 0) {
                 let items = SUPER_SCREENS
                     .iter()
                     .enumerate()
@@ -595,7 +610,9 @@ pub fn menu(kind: MenuKind, st: &State) -> Vec<Entry> {
                 keys: None,
                 icon: None,
             });
-            out.push(Entry::sub("隐私屏图片", Icon::PrivacyImage, img_items));
+            if st.can(proto::CAP_PRIVACY_IMAGE) {
+                out.push(Entry::sub("隐私屏图片", Icon::PrivacyImage, img_items));
+            }
             out.push(Entry::cmd("游戏模式", Cmd::Game, st.game).with_icon(Icon::Game));
             out.push(Entry::Separator);
             out.push(Entry::sub("文件", Icon::Files, file_items(st)));
@@ -918,6 +935,7 @@ mod tests {
         Stream {
             host_name: "pc".into(),
             host_os,
+            caps: proto::legacy_caps(host_os),
             width: 2560,
             height: 1440,
             fps: 120,
@@ -972,6 +990,27 @@ mod tests {
         }
         assert_eq!(Cmd::from_id(999), None);
         assert_eq!(Cmd::from_id(1599), None);
+    }
+
+    /// Features are offered by what the host says it can do, not by its OS.
+    #[test]
+    fn features_follow_the_caps() {
+        let s = Settings::default();
+        let has = |st: &Stream, cmd: Cmd| {
+            let mut all = Vec::new();
+            ids(&menu(MenuKind::Full, &state(Viewer::Mac, &s, Some(st))), &mut all);
+            all.contains(&cmd.id())
+        };
+        let (mac, win) = (stream(OS_MAC, 1), stream(OS_WINDOWS, 1));
+        assert!(has(&win, Cmd::SuperScreen(0)) && !has(&mac, Cmd::SuperScreen(0)));
+        assert!(has(&mac, Cmd::Privacy) && has(&mac, Cmd::DisplayOff) && has(&mac, Cmd::PullFiles));
+        // A Mac host that learns to make a virtual monitor gets 超级屏 with no viewer change.
+        let mac_super = Stream { caps: mac.caps | proto::CAP_SUPER_SCREEN, ..mac.clone() };
+        assert!(has(&mac_super, Cmd::SuperScreen(0)));
+        // A host without a privacy screen (a future platform) gets none of it.
+        let bare = Stream { caps: 0, ..win.clone() };
+        assert!(!has(&bare, Cmd::Privacy) && !has(&bare, Cmd::DisplayOff) && !has(&bare, Cmd::SuperScreen(0)));
+        assert!(!has(&bare, Cmd::PullFiles) && !has(&bare, Cmd::PickPrivacyImage));
     }
 
     #[test]

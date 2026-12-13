@@ -73,6 +73,8 @@ pub struct SessionInfo {
     pub host_name: String,
     /// OS_MAC / OS_WINDOWS (HelloAck trailer).
     pub host_os: u8,
+    /// CAP_* bits (HelloAck trailer after the OS; `legacy_caps` for older hosts).
+    pub caps: u32,
 }
 
 impl SessionInfo {
@@ -993,6 +995,7 @@ pub fn connect(host: &str, port: u16, p: &Params) -> Result<Client> {
             displays: Vec::new(),
             host_name: String::new(),
             host_os: OS_MAC,
+            caps: 0,
         })
         .and_then(|mut info| {
             let granted = r.u8()?;
@@ -1008,6 +1011,7 @@ pub fn connect(host: &str, port: u16, p: &Params) -> Result<Client> {
             info.displays = read_displays(&mut r)?;
             info.host_name = r.str8()?;
             info.host_os = r.u8().unwrap_or(OS_MAC);
+            info.caps = r.u32().unwrap_or_else(|| legacy_caps(info.host_os));
             Some(info)
         })
     };
