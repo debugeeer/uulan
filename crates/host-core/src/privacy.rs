@@ -6,7 +6,8 @@
 use crate::log;
 use crate::platform::Privacy;
 use crate::session::SessionLink;
-use std::sync::mpsc::{channel, Sender};
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::mpsc::{channel, SendError, Sender};
 use std::sync::{Arc, Mutex, Weak};
 use uulan_core::config::{picture_kind, PRIVACY_IMAGE_MAX};
 use uulan_core::proto::*;
@@ -16,6 +17,15 @@ type Req = (u8, Option<(u16, u16, u16)>);
 
 /// The shortcut typed at the host (the viewer is told PRIVACY_OFF_AT_HOST).
 const OFF_AT_HOST: u8 = 0x80;
+
+/// Ends the screen after the request being done, then runs `then`; says when that is over.
+type Ending = (Arc<PrivacyCtl>, Box<dyn FnOnce() + Send>, Sender<()>);
+
+enum Msg {
+    Req(Req),
+    /// The session ended while a request was being done (always the last message).
+    End(Ending),
+}
 
 #[derive(Default)]
 struct State {
@@ -30,7 +40,11 @@ struct State {
 
 pub(crate) struct PrivacyCtl {
     state: Mutex<State>,
-    tx: Mutex<Option<Sender<Req>>>,
+    tx: Mutex<Option<Sender<Msg>>>,
+    /// The privacy thread is doing a request (holding `state`, maybe for seconds).
+    busy: AtomicBool,
+    /// The session is ending: no request is started any more.
+    ending: AtomicBool,
     link: Weak<SessionLink>,
 }
 
@@ -39,6 +53,8 @@ impl PrivacyCtl {
         Arc::new(PrivacyCtl {
             state: Mutex::new(State { adapter, ..Default::default() }),
             tx: Mutex::new(None),
+            busy: AtomicBool::new(false),
+            ending: AtomicBool::new(false),
             link: Arc::downgrade(link),
         })
     }
@@ -50,19 +66,35 @@ impl PrivacyCtl {
     /// T_PRIVACY from the viewer.
     pub fn request(self: &Arc<Self>, mode: u8, screen: Option<(u16, u16, u16)>) {
         let mut tx = self.tx.lock().unwrap();
+        if self.ending.load(SeqCst) {
+            return;
+        }
         if tx.is_none() {
-            let (t, rx) = channel::<Req>();
+            let (t, rx) = channel::<Msg>();
             let weak = Arc::downgrade(self);
             let spawned = std::thread::Builder::new().name("host-privacy-ctl".into()).spawn(move || {
-                while let Ok(mut req) = rx.recv() {
-                    while let Ok(r) = rx.try_recv() {
-                        req = r;
+                while let Ok(mut msg) = rx.recv() {
+                    // The newest only (an ending is always the last).
+                    while let Ok(m) = rx.try_recv() {
+                        msg = m;
                     }
-                    let Some(me) = weak.upgrade() else { break };
-                    if let Some(state) = me.apply(req) {
-                        if let Some(l) = me.link.upgrade() {
-                            l.send(T_PRIVACY, &[state]);
+                    let req = match msg {
+                        Msg::Req(req) => req,
+                        Msg::End((me, then, done)) => {
+                            me.finish();
+                            then();
+                            let _ = done.send(());
+                            break;
                         }
+                    };
+                    let Some(me) = weak.upgrade() else { break };
+                    me.busy.store(true, SeqCst);
+                    // Read after `busy` is set, as end() reads `busy` after setting `ending`:
+                    // either this sees the ending, or end() sees this busy and leaves it to us.
+                    let state = if me.ending.load(SeqCst) { None } else { me.apply(req) };
+                    me.busy.store(false, SeqCst);
+                    if let (Some(state), Some(l)) = (state, me.link.upgrade()) {
+                        l.send(T_PRIVACY, &[state]);
                     }
                 }
             });
@@ -72,7 +104,7 @@ impl PrivacyCtl {
             *tx = Some(t);
         }
         if let Some(t) = tx.as_ref() {
-            let _ = t.send((mode, screen));
+            let _ = t.send(Msg::Req((mode, screen)));
         }
     }
 
@@ -184,9 +216,38 @@ impl PrivacyCtl {
         }
     }
 
-    /// The session ended: displays back on, cover down.
-    pub fn end(&self) {
-        let mut st = self.state.lock().unwrap();
+    /// The session ended: displays back on, cover down, then `then` (which lets the platform's
+    /// session go: the cover and 熄屏 need it until they are down). While the privacy thread is
+    /// doing a request (putting the cover up can take seconds, and on a Mac the main thread, which
+    /// this may be called on), that thread does all this when the request is done; `wait`: wait
+    /// for it here (not on a thread the request may need).
+    pub fn end(self: &Arc<Self>, wait: bool, then: Box<dyn FnOnce() + Send>) {
+        self.ending.store(true, SeqCst);
+        let tx = self.tx.lock().unwrap().take();
+        let mut then = then;
+        if let Some(tx) = tx.filter(|_| self.busy.load(SeqCst)) {
+            let (done, over) = channel();
+            match tx.send(Msg::End((self.clone(), then, done))) {
+                Ok(()) => {
+                    if wait {
+                        let _ = over.recv();
+                    }
+                    return;
+                }
+                // The thread is gone: here, then.
+                Err(SendError(Msg::End((_, t, _)))) => then = t,
+                Err(SendError(Msg::Req(_))) => unreachable!(),
+            }
+        }
+        self.finish();
+        then();
+    }
+
+    fn finish(&self) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if st.ended {
+            return;
+        }
         st.ended = true;
         let (dark, covered) = (st.dark.take().is_some(), std::mem::take(&mut st.covered));
         if let Some(p) = st.adapter.as_mut() {
@@ -199,6 +260,107 @@ impl PrivacyCtl {
             }
         }
         st.adapter = None;
-        *self.tx.lock().unwrap() = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc::Receiver;
+    use std::time::Duration;
+
+    /// Puts the cover up only when the test lets it (a Mac's cover waits for the main thread).
+    struct Gated {
+        gate: Receiver<()>,
+        seen: Arc<Mutex<Vec<&'static str>>>,
+    }
+
+    impl Privacy for Gated {
+        fn cover(&mut self, _: Option<Vec<u8>>, _: Box<dyn Fn() + Send + Sync>) -> anyhow::Result<String> {
+            self.seen.lock().unwrap().push("cover going up");
+            self.gate.recv()?;
+            self.seen.lock().unwrap().push("cover");
+            Ok("test".into())
+        }
+        fn uncover(&mut self) {
+            self.seen.lock().unwrap().push("uncover");
+        }
+        fn set_image(&mut self, _: Option<Vec<u8>>) {}
+        fn displays_off(&mut self, _: Option<(u16, u16, u16)>) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn displays_on(&mut self) {}
+    }
+
+    fn link() -> Arc<SessionLink> {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let c = std::net::TcpStream::connect(l.local_addr().unwrap()).unwrap();
+        let _peer = l.accept().unwrap();
+        SessionLink::new(c, 1)
+    }
+
+    fn wait_for(seen: &Mutex<Vec<&'static str>>, what: &str) {
+        for _ in 0..500 {
+            if seen.lock().unwrap().iter().any(|s| *s == what) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        panic!("no {what}: {:?}", seen.lock().unwrap());
+    }
+
+    #[test]
+    fn ending_while_the_cover_goes_up_does_not_wait_where_it_may_not() {
+        let (open, gate) = channel();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let link = link();
+        let p = PrivacyCtl::new(Some(Box::new(Gated { gate, seen: seen.clone() })), &link);
+        p.request(PRIVACY_MODE_COVER, None);
+        wait_for(&seen, "cover going up");
+        // Ended on a thread the cover needs: returns at once, the rest comes after the cover.
+        let s = seen.clone();
+        p.end(false, Box::new(move || s.lock().unwrap().push("let go")));
+        assert_eq!(*seen.lock().unwrap(), ["cover going up"]);
+        open.send(()).unwrap();
+        wait_for(&seen, "let go");
+        assert_eq!(*seen.lock().unwrap(), ["cover going up", "cover", "uncover", "let go"]);
+        // Nothing more after the end.
+        p.request(PRIVACY_MODE_COVER, None);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(seen.lock().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn ending_while_the_cover_goes_up_waits_where_it_may() {
+        let (open, gate) = channel();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let link = link();
+        let p = PrivacyCtl::new(Some(Box::new(Gated { gate, seen: seen.clone() })), &link);
+        p.request(PRIVACY_MODE_COVER, None);
+        wait_for(&seen, "cover going up");
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(50));
+            open.send(()).unwrap();
+        });
+        let s = seen.clone();
+        p.end(true, Box::new(move || s.lock().unwrap().push("let go")));
+        assert_eq!(*seen.lock().unwrap(), ["cover going up", "cover", "uncover", "let go"]);
+    }
+
+    #[test]
+    fn ending_when_idle_is_done_at_once() {
+        let (open, gate) = channel();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let link = link();
+        let p = PrivacyCtl::new(Some(Box::new(Gated { gate, seen: seen.clone() })), &link);
+        open.send(()).unwrap();
+        p.request(PRIVACY_MODE_COVER, None);
+        wait_for(&seen, "cover");
+        while p.busy.load(SeqCst) {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let s = seen.clone();
+        p.end(false, Box::new(move || s.lock().unwrap().push("let go")));
+        assert_eq!(*seen.lock().unwrap(), ["cover going up", "cover", "uncover", "let go"]);
     }
 }

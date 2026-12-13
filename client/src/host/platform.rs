@@ -430,7 +430,11 @@ struct VideoCtl {
     switch_to: Mutex<Option<Display>>,
     info: Mutex<VideoInfo>,
     enc_stats: Arc<EncStats>,
+    /// Pictures offered to the encoder at the stream's frame rate: the ones it took, and the
+    /// superseded ones. Desktop Duplication isn't paced to that rate (a 144 Hz display gives up
+    /// to 144 a second), so the pictures the frame-rate limit skips count as neither.
     captured: AtomicU64,
+    /// Pictures that were due but replaced by a newer one while the encoder had no room.
     superseded: AtomicU64,
     enc_queue: Mutex<StageSampler>,
     /// Counters at the last take_stats: captured, superseded, encoded, keyframes, encode µs.
@@ -690,6 +694,8 @@ fn video_loop(
     setup: &Setup,
 ) -> Result<Option<Display>> {
     let mut pending: Option<u64> = None;
+    // The pending picture was due, but the encoder had no room for it.
+    let mut pending_blocked = false;
     let mut next_due = Instant::now();
     let mut cold_snapshot_tried = false;
     while !ctl.stopped() {
@@ -734,6 +740,7 @@ fn video_loop(
                     let _ = r.done.send(Ok(()));
                     if cap.has_image() {
                         pending = Some(now_us());
+                        pending_blocked = false;
                     }
                 }
                 Err(e) => {
@@ -762,11 +769,15 @@ fn video_loop(
         let got = cap.acquire(timeout)?;
         ctl.link.secure_desktop(cap.secure_desktop);
         if let Some(t) = got {
-            if pending.is_some() {
+            // Only a picture the encoder had no room for is superseded. One replaced before it
+            // was due is the frame-rate limit thinning a display that refreshes faster than the
+            // stream: counting those read as encoder trouble and walked the frame rate down.
+            if pending.is_some() && pending_blocked {
                 ctl.superseded.fetch_add(1, Relaxed);
+                ctl.captured.fetch_add(1, Relaxed);
             }
             pending = Some(t);
-            ctl.captured.fetch_add(1, Relaxed);
+            pending_blocked = false;
         } else if !cap.has_image() && !cold_snapshot_tried {
             cold_snapshot_tried = true;
             // GDI reads this thread's desktop: be on the input one (the lock screen, a UAC
@@ -775,7 +786,6 @@ fn video_loop(
             match cap.snapshot() {
                 Ok(Some(t)) => {
                     pending = Some(t);
-                    ctl.captured.fetch_add(1, Relaxed);
                     log("capture: cold-start GDI snapshot captured");
                 }
                 Ok(None) => {}
@@ -793,8 +803,10 @@ fn video_loop(
                 pending = Some(now_us());
             }
         }
-        if let Some(t) = pending {
-            if Instant::now() >= next_due && enc.wait_ready(Duration::from_millis(2)) {
+        if let Some(t) = pending.filter(|_| Instant::now() >= next_due) {
+            if !enc.wait_ready(Duration::from_millis(2)) {
+                pending_blocked = true;
+            } else {
                 // No GPU video processor or encoder: the CPU converts, the software MFT encodes.
                 let converted = if enc.software { None } else { Some(cap.convert(cur.0, cur.1, enc.chroma_444)) };
                 let tex = match converted {
@@ -830,7 +842,9 @@ fn video_loop(
                     Some(tex) => enc.submit(&tex, t)?,
                     None => enc.submit_nv12(cap.convert_cpu(cur.0, cur.1)?, t)?,
                 }
+                ctl.captured.fetch_add(1, Relaxed);
                 pending = None;
+                pending_blocked = false;
                 let slack = (interval / 8).min(Duration::from_millis(2));
                 next_due = Instant::now() + interval - slack;
             }

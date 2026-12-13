@@ -91,7 +91,10 @@ impl Geometry {
             return Ok(None);
         }
         // Ignore tiny changes while the window is being dragged around (unless back to full size).
-        if want != self.base && want.0.abs_diff(self.cur.0) < (self.cur.0 / 20).max(32) {
+        // Both sides: a stream of another shape (sized for the display before 熄屏 moved the
+        // session) must change even when it is as wide.
+        let tiny = |w: u32, c: u32| w.abs_diff(c) < (c / 20).max(32);
+        if want != self.base && tiny(want.0, self.cur.0) && tiny(want.1, self.cur.1) {
             return Ok(None);
         }
         if self.last_resize_us != 0 && now_us.saturating_sub(self.last_resize_us) < 1_000_000 {
@@ -146,5 +149,12 @@ mod tests {
         g.viewport = None; // back to full size: too soon, then due
         assert_eq!(g.wanted(5_500_000), Err(()));
         assert_eq!(g.wanted(6_000_000), Ok(Some((2560, 1440))));
+    }
+
+    #[test]
+    fn geometry_fixes_a_stream_of_another_shape() {
+        // 熄屏 moved the session to a 16:10 display while the stream was 1280x720 (16:9).
+        let g = Geometry::new((1920, 1200), (1920, 1200), (1280, 720), Some((1280, 820)));
+        assert_eq!(g.wanted(0), Ok(Some((1280, 800))));
     }
 }

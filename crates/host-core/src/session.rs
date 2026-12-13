@@ -79,7 +79,7 @@ pub struct SessionLink {
 }
 
 impl SessionLink {
-    fn new(tcp: TcpStream, token: u32) -> Arc<Self> {
+    pub(crate) fn new(tcp: TcpStream, token: u32) -> Arc<Self> {
         Arc::new(SessionLink {
             token,
             tcp: Mutex::new(tcp),
@@ -243,6 +243,30 @@ pub struct Session {
     pub(crate) stopped: AtomicBool,
 }
 
+/// Runs its function once both parties are done, on the thread of the second.
+struct AfterBoth(Mutex<(u8, Option<Box<dyn FnOnce() + Send>>)>);
+
+impl AfterBoth {
+    fn new(f: impl FnOnce() + Send + 'static) -> Self {
+        AfterBoth(Mutex::new((2, Some(Box::new(f)))))
+    }
+
+    fn done(&self) {
+        let f = {
+            let mut g = self.0.lock().unwrap();
+            g.0 = g.0.saturating_sub(1);
+            if g.0 == 0 {
+                g.1.take()
+            } else {
+                None
+            }
+        };
+        if let Some(f) = f {
+            f();
+        }
+    }
+}
+
 impl Session {
     pub fn token(&self) -> u32 {
         self.link.token
@@ -289,9 +313,21 @@ impl Session {
         if let Some(i) = self.input.lock().unwrap().take() {
             i.release_all();
         }
-        // The displays come back on here if they were dark (熄屏).
-        if let Some(p) = self.privacy.get() {
-            p.end();
+        // The displays come back on here if they were dark (熄屏), and the cover comes down. If
+        // that is still going up on its thread and this thread may not wait for it (a Mac's main
+        // thread: the cover needs it), it comes down there after; the platform's session, which
+        // it needs till then, goes last either way.
+        let platform = self.platform.get().cloned();
+        let may_wait = platform.as_ref().is_none_or(|p| p.may_wait_here());
+        let let_go = Arc::new(AfterBoth::new(move || {
+            if let Some(p) = platform {
+                p.stop();
+            }
+        }));
+        let privacy_down = let_go.clone();
+        match self.privacy.get() {
+            Some(p) => p.end(may_wait, Box::new(move || privacy_down.done())),
+            None => privacy_down.done(),
         }
         if let Some(f) = self.files.lock().unwrap().take() {
             f.close();
@@ -308,9 +344,7 @@ impl Session {
         if let Some(v) = self.link.video.lock().unwrap().take() {
             v.stop();
         }
-        if let Some(p) = self.platform.get() {
-            p.stop();
-        }
+        let_go.done();
         let started = self.started.load(Relaxed);
         if bye != 0 && started {
             self.link.send(T_BYE, &[bye]);
@@ -344,8 +378,9 @@ impl Session {
         if let Some(v) = self.link.video.lock().unwrap().take() {
             v.stop();
         }
+        // Nothing was asked of it yet (and the platform's session is stopped already).
         if let Some(p) = self.privacy.get() {
-            p.end();
+            p.end(true, Box::new(|| {}));
         }
         if let Some(tx) = self.link.ctl.lock().unwrap().take() {
             let _ = tx.send(Cmd::Stop);
@@ -852,11 +887,19 @@ impl Control {
                 }
                 Ok(Cmd::Visible(v)) => self.set_hidden(!v),
                 Ok(Cmd::Switched(info)) => {
+                    // The size the stream has now, not the one it opened at: a resize this thread
+                    // asked for before it heard of the switch (sized for the old display) may
+                    // have been done on the new one since.
+                    let size = self.video.info().size;
                     let (vp, congest) = (self.geometry.viewport, self.geometry.congest);
-                    self.geometry = Geometry::new(info.native, info.base, info.size, vp);
+                    self.geometry = Geometry::new(info.native, info.base, size, vp);
                     self.geometry.congest = congest;
                     self.cursor_scale();
                     self.resize_due = true;
+                    if self.status.size != size {
+                        self.status.size = size;
+                        self.publish();
+                    }
                 }
                 Err(RecvTimeoutError::Timeout) => {
                     self.tick();

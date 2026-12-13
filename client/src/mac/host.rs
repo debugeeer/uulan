@@ -19,6 +19,8 @@ use uulan_host_core::{
 };
 
 extern "C" {
+    /// libSystem: nonzero on the main thread.
+    fn pthread_main_np() -> i32;
     fn ls_computer_name() -> *mut c_char;
     fn ls_request_permissions();
     fn ls_hs_displays() -> *mut c_char;
@@ -272,6 +274,12 @@ impl HostSession for MacSession {
             return Err("对方 Mac 的剪贴板里没有文件：先在那台 Mac 的访达里选中文件，按 ⌘C 复制".into());
         }
         Ok(paths)
+    }
+
+    /// The app's 断开 and 被控 switch end the session on the main thread, which putting the
+    /// privacy cover up waits for (HostAdapters.swift): there the session ends without waiting.
+    fn may_wait_here(&self) -> bool {
+        unsafe { pthread_main_np() == 0 }
     }
 
     fn stop(&self) {

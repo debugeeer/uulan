@@ -119,6 +119,11 @@ pub trait HostSession: Send + Sync {
     fn copied_files(&self) -> Result<Vec<PathBuf>, String> {
         Err("这台电脑不支持取回复制的文件".into())
     }
+    /// Whether the calling thread may wait for a privacy screen change to finish when the
+    /// session ends. Not one the change itself needs (a Mac's main thread, for the cover).
+    fn may_wait_here(&self) -> bool {
+        true
+    }
     /// The session is over: let go of displays, virtual displays, keep-awake.
     fn stop(&self);
 }
@@ -158,6 +163,8 @@ pub struct VideoInfo {
 /// Counters since the last `take_stats` (the 500 ms control tick).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct VideoStats {
+    /// Pictures offered to the encoder at the stream's frame rate (what `superseded` is a share
+    /// of). Not the ones a capture faster than that rate leaves out on purpose.
     pub captured: u32,
     pub encoded: u32,
     /// Captured frames replaced by a newer one before the encoder took them.
