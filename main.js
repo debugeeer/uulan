@@ -662,9 +662,8 @@ function connect(device, password, keep) {
 async function farChannel(n) {
   const s = session, { device } = s, before = far.way;
   try {
-    const way = await far.open(device.code, device.met, () => send({ op: 'no_channel' }));
+    const way = await far.open(device.code, () => send({ op: 'no_channel' }));
     if (session !== s) return;
-    device.met = way.server;
     const packets = way === before ? null : far.channel(way, true), channel = far.channel(way);
     try {
       // (Only in this very moment can they be moved.)

@@ -209,8 +209,8 @@ export class Home {
 
   /** What is worth keeping of a device one was connected to. */
   remember(d) {
-    const { here, id, name, os, host, port, code, met, display, native, password } = d;
-    this.saved = [{ here, id, name, os, host, port, code, met, display, native, password }, ...this.saved.filter((x) => !this.same(x, d))].slice(0, 24);
+    const { here, id, name, os, host, port, code, display, native, password } = d;
+    this.saved = [{ here, id, name, os, host, port, code, display, native, password }, ...this.saved.filter((x) => !this.same(x, d))].slice(0, 24);
     store.set('devices', this.saved);
     this.draw();
   }

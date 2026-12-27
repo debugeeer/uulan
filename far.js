@@ -1,9 +1,13 @@
-// 外网直连 from a page: finds the computer by its 设备码 at iroh's servers, tells it how this network
-// is, and has as many WebRTC connections as it says try the ways it says, until one gets through.
+// 外网直连 from a page: finds the computer by its 设备码 at iroh's servers or one's own, tells it
+// how this network is, and has as many WebRTC connections as it says try the ways it says, until one gets through.
 // What to try is thought out there (crates/p2p/src/web), as between two uulans. Nothing of the
 // session goes over a server.
 
 const SERVERS = ['aps1-1', 'euc1-1', 'use1-1', 'usw1-1'].map((n) => `wss://${n}.relay.n0.iroh.link`);
+/** Where uulan's own are told, besides those; '': there are none (crates/p2p/src/servers.rs). */
+const OURS = '';
+/** They look names up for pages. */
+const NAMES = ['https://dns.alidns.com/resolve', 'https://cloudflare-dns.com/dns-query'];
 /** They tell what address one is seen as (crates/p2p/src/stun.rs). */
 const STUN = ['stun.miwifi.com:3478', 'stun.chat.bilibili.com:3478', 'stun.hitv.com:3478', 'stun.douyucdn.cn:18000'];
 const STUN_6 = ['stun.hitv.com:3478', 'stun.cloudflare.com:3478'];
@@ -59,6 +63,23 @@ export function parseCode(typed) {
 export const spaced = (digits) => digits.replace(/\D/g, '').replace(/(\d{3})(?=\d)/g, '$1 ');
 
 // ---- meeting ----
+
+/** The servers that `name` (with its port) stands for: those in its TXT records, "uulan=1.2.3.4:8443",
+ * or itself (crates/p2p/src/servers.rs). */
+async function behind(name) {
+  if (/^[\d.]+(:\d+)?$/.test(name)) return [name];
+  const ask = async (url) => {
+    const how = { headers: { accept: 'application/dns-json' }, credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(4000) };
+    const { Status, Answer } = await (await fetch(`${url}?name=${name.replace(/:\d+$/, '')}&type=TXT`, how)).json();
+    if (Status !== 0 && Status !== 3) throw new Error(`DNS: ${Status}`);
+    // (A long record comes as several strings.)
+    return (Answer ?? []).filter((a) => a.type === 16).map((a) => a.data.replace(/"\s+"/g, '').replace(/^"|"$/g, ''));
+  };
+  const told = await Promise.any((globalThis.uulanNames ?? NAMES).map(ask)).catch(() => []);
+  const all = told.flatMap((r) => /^\s*uulan=(.*)$/i.exec(r)?.[1].split(/[ ,;]+/) ?? []).map((s) => s.replace(/^https:\/\//, '').replace(/\/$/, ''));
+  const good = [...new Set(all)].filter((s) => /^([\w.-]+|\[[\da-f:]+\])(:\d{1,5})?$/i.test(s));
+  return good.length ? good.slice(0, 4) : [name];
+}
 
 /** What both make of the 设备码: the computer's name at the servers, and the key for what is said there. */
 async function keys({ digits }, sign) {
@@ -129,21 +150,41 @@ class Line {
 
 /** The talk with one computer, at whatever server it answers. */
 class Talk {
-  constructor(code, sign, server) {
+  constructor(code, sign) {
     this.sign = sign;
     this.number = 0;
     this.me = crypto.getRandomValues(new Uint8Array(32));
-    const all = code.server ? [`wss://${code.server}`] : server ? [server, ...SERVERS.filter((s) => s !== server)] : SERVERS;
-    // (For a server of one's own on this computer: tests.)
-    this.servers = globalThis.uulanServers ?? all;
     this.lines = [];
     this.keys = keys(code, sign);
     this.waiting = null;
+    const own = code.server || OURS;
+    // Called at once, one's own as soon as it is known where they are.
+    const others = own ? behind(own).then((all) => all.map((s) => `wss://${s}`)) : Promise.resolve([]);
     this.open = Promise.all([this.keys, sign(this.me)]).then(([, name]) => {
       this.name = name.slice(0, 32);
-      if (this.closed) return;
-      this.lines = this.servers.map((s) => new Line(s, this.me, sign, (from, b, line) => this.heard(from, b, line)));
+      // (Servers on this computer: tests.)
+      this.call(globalThis.uulanServers ?? SERVERS);
+      others.then((all) => {
+        this.call(all);
+        this.all = true;
+      });
     });
+  }
+
+  call(servers) {
+    if (this.closed) return;
+    for (const s of servers) {
+      const line = new Line(s, this.me, this.sign, (from, b, line) => this.heard(from, b, line));
+      this.lines.push(line);
+      // What is being asked, it is asked too.
+      line.ready.then(() => this.frame && !this.line && !this.told.has(line) && this.tell(line));
+    }
+  }
+
+  tell(line) {
+    if (!line.up) return;
+    this.told.add(line);
+    line.send(this.frame);
   }
 
   /** Bound to the way it goes and to this page. */
@@ -173,24 +214,25 @@ class Talk {
     const number = ++this.number, iv = crypto.getRandomValues(new Uint8Array(12));
     const plain = utf8.encode(JSON.stringify({ ...v, number }));
     const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: this.bound(0) }, words, plain));
-    const frame = join([4], host, [0], iv, sealed);
+    // To where it answered, or everywhere as soon as one is there.
+    this.frame = join([4], host, [0], iv, sealed);
+    this.told = new Set();
     const answer = new Promise((done) => (this.waiting = { number, done }));
     let until = performance.now() + ANSWER_MS, all = false;
-    // To where it answered, or everywhere as soon as one is there.
-    const told = new Set();
-    const tell = (line) => line.up && (told.add(line), line.send(frame));
-    if (!this.line) for (const l of this.lines) l.ready.then(() => !told.has(l) && !this.line && this.waiting?.number === number && tell(l));
     for (;;) {
       if (this.line && !this.line.up) this.line = null;
-      for (const l of this.line ? [this.line] : this.lines) tell(l);
+      for (const l of this.line ? [this.line] : this.lines) this.tell(l);
       const got = await Promise.race([answer, sleep(AGAIN_MS)]);
-      if (got) return got;
+      if (got) {
+        this.frame = null;
+        return got;
+      }
       if (this.closed) throw new Error('closed');
-      if (!all && this.lines.every((l) => told.has(l))) {
+      if (!all && this.all && this.lines.every((l) => this.told.has(l))) {
         all = true;
         until = Math.min(until, performance.now() + ALL_TOLD_MS);
       }
-      if (performance.now() > until) throw new Error(told.size ? NOBODY : NO_SERVER);
+      if (performance.now() > until) throw new Error(this.told.size ? NOBODY : NO_SERVER);
     }
   }
 
@@ -206,6 +248,8 @@ class Talk {
 class Probe {
   constructor(stun, certificates, through) {
     this.seen = [];
+    // (Some servers answer over both: two addresses of one connection would look like changing ports.)
+    const six = stun === STUN_6;
     this.began = performance.now();
     this.pc = new RTCPeerConnection({ certificates, bundlePolicy: 'max-bundle', iceServers: stun.length ? [{ urls: stun.map((s) => `stun:${s}`) }] : [] });
     // (Its numbers are said on both sides, not agreed on. This one only makes there be something.)
@@ -215,7 +259,7 @@ class Probe {
       if (c === null) this.complete = true;
       if (!c?.candidate) return;
       const [, , proto, , address, port, , type] = c.candidate.split(' ');
-      if (type !== 'srflx' || proto.toLowerCase() !== 'udp') return;
+      if (type !== 'srflx' || proto.toLowerCase() !== 'udp' || address.includes(':') !== six) return;
       const at = address.includes(':') ? `[${address}]:${port}` : `${address}:${port}`;
       this.first ??= performance.now();
       if (!this.seen.includes(at)) this.seen.push(at);
@@ -328,10 +372,10 @@ async function rounds(talk, probe, state) {
   return null;
 }
 
-/** A way to the computer with that 设备码: {pc, server}. Throws what to tell the user. */
-async function find(code, sign, server, signal) {
+/** A way to the computer with that 设备码: {pc, probe}. Throws what to tell the user. */
+async function find(code, sign, signal) {
   if (!globalThis.RTCPeerConnection) throw new Error(NO_WEBRTC);
-  const talk = new Talk(code, sign, server), all = new Set(), state = { over: false, won: null };
+  const talk = new Talk(code, sign), all = new Set(), state = { over: false, won: null };
   try {
     const certificate = await RTCPeerConnection.generateCertificate({ name: 'ECDSA', namedCurve: 'P-256' });
     let got;
@@ -347,7 +391,7 @@ async function find(code, sign, server, signal) {
     const stopped = new Promise((_, no) => signal.addEventListener('abort', () => no(new Error('stopped')), { once: true }));
     const won = await Promise.race([through, rounds(talk, probe, state), stopped]);
     if (!won) throw new Error(NOT_STRAIGHT);
-    return { pc: won.pc, server: talk.line?.server ?? server, probe: won };
+    return { pc: won.pc, probe: won };
   } finally {
     state.over = true;
     talk.close();
@@ -363,7 +407,7 @@ export class Far {
   }
 
   /** `lost`: once it is no way any more. */
-  async open(typed, server, lost) {
+  async open(typed, lost) {
     const code = parseCode(typed);
     if (!code) throw new Error('设备码不对，请再核对一遍');
     const key = JSON.stringify(code);
@@ -371,8 +415,8 @@ export class Far {
     if (this.way?.key === key && this.way.pc.connectionState === 'connected') return Object.assign(this.way, { lost });
     this.close();
     const stop = (this.stop = new AbortController());
-    const { pc, server: met, probe } = await find(code, this.sign, server, stop.signal);
-    const way = (this.way = { key, pc, probe, server: met, next: 1, gone: false, lost });
+    const { pc, probe } = await find(code, this.sign, stop.signal);
+    const way = (this.way = { key, pc, probe, next: 1, gone: false, lost });
     let waits = 0;
     const gone = () => {
       if (way.gone) return;
