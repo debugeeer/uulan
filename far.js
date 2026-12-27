@@ -264,7 +264,8 @@ class Probe {
       this.first ??= performance.now();
       if (!this.seen.includes(at)) this.seen.push(at);
     };
-    this.offered = this.pc.setLocalDescription();
+    // (It may be closed before it is done.)
+    this.offered = this.pc.setLocalDescription().catch(() => {});
   }
 
   /** Whether it has seen all there is to see. (The browser says so itself only once every name that
