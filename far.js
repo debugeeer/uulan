@@ -1,0 +1,418 @@
+// 外网直连 from a page: finds the computer by its 设备码 at iroh's servers, tells it how this network
+// is, and has as many WebRTC connections as it says try the ways it says, until one gets through.
+// What to try is thought out there (crates/p2p/src/web), as between two uulans. Nothing of the
+// session goes over a server.
+
+const SERVERS = ['aps1-1', 'euc1-1', 'use1-1', 'usw1-1'].map((n) => `wss://${n}.relay.n0.iroh.link`);
+/** They tell what address one is seen as (crates/p2p/src/stun.rs). */
+const STUN = ['stun.miwifi.com:3478', 'stun.chat.bilibili.com:3478', 'stun.hitv.com:3478', 'stun.douyucdn.cn:18000'];
+const STUN_6 = ['stun.hitv.com:3478', 'stun.cloudflare.com:3478'];
+/** The same where no UDP gets out: websites. */
+const SITES = ['https://myip.ipip.net/json', 'https://www.cloudflare.com/cdn-cgi/trace'];
+/** Connections that ask them, two each: whether both see the same. */
+const ASK = 4;
+/** Those of a network that keeps its ports, for a computer whose doesn't: it may well ask for them. */
+const ASK_MORE = 16;
+const APART_MS = 10;
+const LOOK_MS = 1500, LOOK_LONG_MS = 2500;
+/** The second server's answer should be here so long after the first one's. */
+const SECOND_MS = 120;
+/** What was seen before is still true of the network. */
+const KNOWN_MS = 600_000;
+const AGAIN_MS = 1000, ANSWER_MS = 20_000;
+/** All servers know the question: it is answered by then, or nobody is there. */
+const ALL_TOLD_MS = 8000;
+/** A server that isn't there by then is called anew: what got lost would be sent again ever later. */
+const CALL_MS = 4000;
+/** A way nobody uses is there for the next session so long. */
+const KEPT_MS = 30_000;
+/** Messages on the reliable channels: small, or packets would wait for them. */
+export const PART = 4096;
+export const PACKETS = 0;
+
+const utf8 = new TextEncoder(), text = new TextDecoder();
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const join = (...all) => {
+  const b = new Uint8Array(all.reduce((n, a) => n + a.length, 0));
+  let at = 0;
+  for (const a of all) {
+    b.set(a, at);
+    at += a.length;
+  }
+  return b;
+};
+const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
+
+export const NOBODY = '找不到这台电脑。请检查设备码，并确认对方电脑开着、uulan 是新版、打开了「允许从外网直连」';
+export const NO_SERVER = '连不上用来找电脑的服务器，请检查这台设备的网络';
+export const NOT_STRAIGHT = '找到了对方，但两边的网络不允许直连。换个网络（比如手机热点）再试';
+export const NO_WEBRTC = '这个浏览器不支持直连（WebRTC），或它被插件关掉了。换一个浏览器再试';
+
+/** A 设备码 as typed (crates/core/src/code.rs): {digits, server}; null: it isn't one. */
+export function parseCode(typed) {
+  const m = /^([\d\s-]+)(?:@(?:https:\/\/)?([\w.-]+(?::\d{1,5})?)\/?)?\s*$/.exec(typed.trim());
+  const digits = m?.[1].replace(/\D/g, '') ?? '';
+  if (digits.length !== 12 || digits[0] === '0') return null;
+  const sum = [...digits].reverse().reduce((n, d, i) => n + (i % 2 ? Math.floor((d * 2) / 10) + ((d * 2) % 10) : +d), 0);
+  return sum % 10 ? null : { digits, server: m[2] ?? '' };
+}
+export const spaced = (digits) => digits.replace(/\D/g, '').replace(/(\d{3})(?=\d)/g, '$1 ');
+
+// ---- meeting ----
+
+/** What both make of the 设备码: the computer's name at the servers, and the key for what is said there. */
+async function keys({ digits }, sign) {
+  const { subtle } = crypto;
+  const password = await subtle.importKey('raw', utf8.encode(digits), 'PBKDF2', false, ['deriveBits']);
+  const key = await subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: utf8.encode('uulan device code'), iterations: 200_000 }, password, 256);
+  const from = await subtle.importKey('raw', key, 'HKDF', false, ['deriveBits']);
+  const derived = (info) => subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: utf8.encode('uulan web'), info: utf8.encode(info) }, from, 256);
+  const [door, words] = await Promise.all([derived('door'), derived('words')]);
+  const host = (await sign(new Uint8Array(door))).slice(0, 32);
+  return { host, words: await subtle.importKey('raw', words, 'AES-GCM', false, ['encrypt', 'decrypt']) };
+}
+
+/** A connection to one of the servers (iroh-relay, src/protos): `heard(from, bytes)`. */
+class Line {
+  constructor(server, me, sign, heard) {
+    Object.assign(this, { server, me, sign, heard, up: false, calls: 0 });
+    this.ready = new Promise((ready) => (this.met = ready));
+    this.call();
+  }
+
+  /** Until it is there; and again when it is cut. */
+  call() {
+    const ws = (this.ws = new WebSocket(`${this.server}/relay`, ['iroh-relay-v2', 'iroh-relay-v1']));
+    ws.binaryType = 'arraybuffer';
+    const again = () => {
+      if (this.closed || this.ws !== ws) return;
+      this.up = false;
+      ws.close();
+      this.call();
+    };
+    this.late = setTimeout(again, CALL_MS * 1.5 ** this.calls++);
+    ws.onclose = () => {
+      if (this.closed || this.ws !== ws) return;
+      this.up = false;
+      clearTimeout(this.late);
+      this.late = setTimeout(again, 500);
+    };
+    ws.onmessage = async ({ data }) => {
+      const b = new Uint8Array(data), body = b.subarray(1);
+      switch (b[0]) {
+        case 0: {
+          const name = await this.sign(join(this.me, body.subarray(0, 16)));
+          return ws.readyState === 1 && ws.send(join([1], name.subarray(0, 32), [64], name.subarray(32, 96)));
+        }
+        case 2:
+          clearTimeout(this.late);
+          this.up = true;
+          return this.met();
+        case 6:
+          return this.heard(body.subarray(0, 32), body.subarray(33), this);
+        case 9:
+          return this.send(join([10], body));
+      }
+    };
+  }
+
+  send(b) {
+    if (this.ws.readyState === 1) this.ws.send(b);
+  }
+
+  close() {
+    this.closed = true;
+    clearTimeout(this.late);
+    this.ws.close();
+  }
+}
+
+/** The talk with one computer, at whatever server it answers. */
+class Talk {
+  constructor(code, sign, server) {
+    this.sign = sign;
+    this.number = 0;
+    this.me = crypto.getRandomValues(new Uint8Array(32));
+    const all = code.server ? [`wss://${code.server}`] : server ? [server, ...SERVERS.filter((s) => s !== server)] : SERVERS;
+    // (For a server of one's own on this computer: tests.)
+    this.servers = globalThis.uulanServers ?? all;
+    this.lines = [];
+    this.keys = keys(code, sign);
+    this.waiting = null;
+    this.open = Promise.all([this.keys, sign(this.me)]).then(([, name]) => {
+      this.name = name.slice(0, 32);
+      if (this.closed) return;
+      this.lines = this.servers.map((s) => new Line(s, this.me, sign, (from, b, line) => this.heard(from, b, line)));
+    });
+  }
+
+  /** Bound to the way it goes and to this page. */
+  bound(way) {
+    return join([way], this.name);
+  }
+
+  async heard(from, b, line) {
+    const { host, words } = await this.keys;
+    if (!same(from, host) || b.length < 28) return;
+    let v;
+    try {
+      const alg = { name: 'AES-GCM', iv: b.slice(0, 12), additionalData: this.bound(1) };
+      v = JSON.parse(text.decode(await crypto.subtle.decrypt(alg, words, b.slice(12))));
+    } catch {
+      return;
+    }
+    if (v.number !== this.waiting?.number) return;
+    this.line = line;
+    this.waiting.done(v);
+  }
+
+  /** The computer's answer; throws what to tell the user. */
+  async ask(v) {
+    await this.open;
+    const { host, words } = await this.keys;
+    const number = ++this.number, iv = crypto.getRandomValues(new Uint8Array(12));
+    const plain = utf8.encode(JSON.stringify({ ...v, number }));
+    const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: this.bound(0) }, words, plain));
+    const frame = join([4], host, [0], iv, sealed);
+    const answer = new Promise((done) => (this.waiting = { number, done }));
+    let until = performance.now() + ANSWER_MS, all = false;
+    // To where it answered, or everywhere as soon as one is there.
+    const told = new Set();
+    const tell = (line) => line.up && (told.add(line), line.send(frame));
+    if (!this.line) for (const l of this.lines) l.ready.then(() => !told.has(l) && !this.line && this.waiting?.number === number && tell(l));
+    for (;;) {
+      if (this.line && !this.line.up) this.line = null;
+      for (const l of this.line ? [this.line] : this.lines) tell(l);
+      const got = await Promise.race([answer, sleep(AGAIN_MS)]);
+      if (got) return got;
+      if (this.closed) throw new Error('closed');
+      if (!all && this.lines.every((l) => told.has(l))) {
+        all = true;
+        until = Math.min(until, performance.now() + ALL_TOLD_MS);
+      }
+      if (performance.now() > until) throw new Error(told.size ? NOBODY : NO_SERVER);
+    }
+  }
+
+  close() {
+    this.closed = true;
+    for (const l of this.lines) l.close();
+  }
+}
+
+// ---- trying ----
+
+/** One of the connections that try. */
+class Probe {
+  constructor(stun, certificates, through) {
+    this.seen = [];
+    this.began = performance.now();
+    this.pc = new RTCPeerConnection({ certificates, bundlePolicy: 'max-bundle', iceServers: stun.length ? [{ urls: stun.map((s) => `stun:${s}`) }] : [] });
+    // (Its numbers are said on both sides, not agreed on. This one only makes there be something.)
+    this.channel = this.pc.createDataChannel('', { negotiated: true, id: 1000 });
+    this.channel.onopen = () => through(this);
+    this.pc.onicecandidate = ({ candidate: c }) => {
+      if (c === null) this.complete = true;
+      if (!c?.candidate) return;
+      const [, , proto, , address, port, , type] = c.candidate.split(' ');
+      if (type !== 'srflx' || proto.toLowerCase() !== 'udp') return;
+      const at = address.includes(':') ? `[${address}]:${port}` : `${address}:${port}`;
+      this.first ??= performance.now();
+      if (!this.seen.includes(at)) this.seen.push(at);
+    };
+    this.offered = this.pc.setLocalDescription();
+  }
+
+  /** Whether it has seen all there is to see. (The browser says so itself only once every name that
+   * can't be looked up has timed out; and nothing when two servers see the same.) */
+  get looked() {
+    if (this.complete || this.seen.length > 1) return true;
+    return !!this.first && performance.now() - this.first > Math.max(SECOND_MS, (this.first - this.began) * 0.6);
+  }
+
+  /** Tries those places, where the computer is `host` (`Hears` in crates/p2p/src/web/mod.rs). */
+  async go(host, places, tcp) {
+    if (!places.length) return;
+    await this.offered;
+    if (this.pc.signalingState !== 'have-local-offer') return;
+    const mid = /^a=mid:(.*)$/m.exec(this.pc.localDescription.sdp)?.[1].trim() ?? '0';
+    const candidates = places.map((at, i) => {
+      const [, address, port] = /^\[?(.*?)\]?:(\d+)$/.exec(at);
+      return `a=candidate:${i + 1} 1 ${tcp ? 'tcp' : 'udp'} ${2130706431 - i} ${address} ${port} typ host${tcp ? ' tcptype passive' : ''}`;
+    });
+    const sdp = [
+      'v=0', 'o=- 1 1 IN IP4 127.0.0.1', 's=-', 't=0 0', 'a=ice-lite', `a=group:BUNDLE ${mid}`,
+      'm=application 9 UDP/DTLS/SCTP webrtc-datachannel', 'c=IN IP4 0.0.0.0', `a=mid:${mid}`,
+      `a=ice-ufrag:${host.name}`, `a=ice-pwd:${host.password}`, `a=fingerprint:sha-256 ${host.fingerprint}`,
+      'a=setup:passive', 'a=sctp-port:5000', 'a=max-message-size:65536', ...candidates, 'a=end-of-candidates', '',
+    ].join('\r\n');
+    await this.pc.setRemoteDescription({ type: 'answer', sdp });
+  }
+
+  close() {
+    this.channel.onopen = null;
+    this.pc.onicecandidate = null;
+    this.pc.close();
+  }
+}
+
+let before = []; // [when, address]: what this network was seen as
+
+/** This network's addresses, as websites see them. */
+async function addresses() {
+  const one = async (url) => (await fetch(url, { cache: 'no-store', credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(2500) })).text();
+  const all = await Promise.allSettled((globalThis.uulanSites ?? SITES).map(one));
+  const ip = (t) => /(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])/.exec(t)?.[0];
+  return [...new Set(all.map((r) => ip(r.value ?? '')).filter(Boolean))];
+}
+/** Where this system takes the ports for its connections from. */
+const PORTS = /Android|Linux|CrOS/.test(navigator.userAgent) ? [32768, 60999] : [49152, 65535];
+
+/** How this network is: each connection has one address for everybody (`own`), or not (`seen`). */
+async function look(probes, silent) {
+  const began = performance.now(), passed = () => performance.now() - began;
+  const enough = () => probes.filter((p) => p.looked).length >= probes.length * 0.75;
+  while (!enough() && passed() < (probes.some((p) => p.seen.length) ? LOOK_MS : silent ? LOOK_MS / 2 : LOOK_LONG_MS)) await sleep(20);
+  const some = probes.filter((p) => p.seen.length);
+  if (some.every((p) => p.seen.length === 1)) return { own: some, seen: [], now: 0 };
+  const port = (at) => +at.slice(at.lastIndexOf(':') + 1);
+  // (Those that are counted are given out in this order; the others in none.)
+  const now = some.flatMap((p) => p.seen).sort((a, b) => port(a) - port(b));
+  const t = performance.now();
+  before = before.filter(([at]) => t - at < KNOWN_MS);
+  const seen = [...before.map(([, a]) => a), ...now].slice(-128);
+  before.push(...now.map((a) => [t, a]));
+  return { own: [], seen, now: now.length };
+}
+
+/** Rounds of tries, each as the computer says; null: none got through. */
+async function rounds(talk, probe, state) {
+  let last = [], ip = [];
+  for (let round = 0; !state.over; round++) {
+    const mine = [], add = (stun) => (mine.push(probe(stun)), mine.at(-1));
+    const six = add(STUN_6), asking = [];
+    const grow = async (n) => {
+      for (let i = 0; i < n && !state.over; i++) {
+        const k = asking.length;
+        asking.push(add([STUN[k % STUN.length], STUN[(k + 1) % STUN.length]]));
+        await sleep(APART_MS);
+      }
+    };
+    await grow(ASK);
+    let grown = null;
+    let net = await look(asking, ip.length > 0);
+    if (!net.own.length && !net.seen.length && !ip.length) ip = await addresses();
+    const about = () => ({ round, own: net.own.map((p) => p.seen[0]), seen: net.seen, now: net.now, ip, ports: PORTS, six: six.seen.filter((a) => a[0] === '[') });
+    if (net.own.length) grown = grow(ASK_MORE - ASK);
+    let to = await talk.ask(about());
+    while (to.more && !state.over) {
+      await grown;
+      await grow(Math.min(ASK_MORE, net.own.length + to.more) - asking.length);
+      net = await look(asking);
+      to = await talk.ask(about());
+    }
+    if (state.over) return null;
+    // (One that is about to get through may do so until now.)
+    last.forEach((p) => p !== state.won && p.close());
+    last = mine;
+    const go = [six.go(to, [...to.six, ...to.here]), ...net.own.map((p, i) => p.go(to, to.own[i] ?? []))];
+    const [n, places] = to.new;
+    for (let i = 0; i < Math.min(n, 96) && !state.over; i++) {
+      go.push(add([]).go(to, places, to.tcp));
+      if (i % 8 === 7) await sleep(4);
+    }
+    await Promise.allSettled(go);
+    await sleep(to.within);
+    if (to.last) return null;
+  }
+  return null;
+}
+
+/** A way to the computer with that 设备码: {pc, server}. Throws what to tell the user. */
+async function find(code, sign, server, signal) {
+  if (!globalThis.RTCPeerConnection) throw new Error(NO_WEBRTC);
+  const talk = new Talk(code, sign, server), all = new Set(), state = { over: false, won: null };
+  try {
+    const certificate = await RTCPeerConnection.generateCertificate({ name: 'ECDSA', namedCurve: 'P-256' });
+    let got;
+    const through = new Promise((r) => (got = r));
+    const probe = (stun) => {
+      const p = new Probe(stun, [certificate], (p) => {
+        state.won ??= p;
+        got(state.won);
+      });
+      all.add(p);
+      return p;
+    };
+    const stopped = new Promise((_, no) => signal.addEventListener('abort', () => no(new Error('stopped')), { once: true }));
+    const won = await Promise.race([through, rounds(talk, probe, state), stopped]);
+    if (!won) throw new Error(NOT_STRAIGHT);
+    return { pc: won.pc, server: talk.line?.server ?? server, probe: won };
+  } finally {
+    state.over = true;
+    talk.close();
+    for (const p of all) if (p !== state.won || signal.aborted) p.close();
+  }
+}
+
+/** Ways to computers, kept as long as they are good. `sign`: the core's `relay_name`. */
+export class Far {
+  constructor(sign) {
+    this.sign = sign;
+    this.way = null;
+  }
+
+  /** `lost`: once it is no way any more. */
+  async open(typed, server, lost) {
+    const code = parseCode(typed);
+    if (!code) throw new Error('设备码不对，请再核对一遍');
+    const key = JSON.stringify(code);
+    clearTimeout(this.rest);
+    if (this.way?.key === key && this.way.pc.connectionState === 'connected') return Object.assign(this.way, { lost });
+    this.close();
+    const stop = (this.stop = new AbortController());
+    const { pc, server: met, probe } = await find(code, this.sign, server, stop.signal);
+    const way = (this.way = { key, pc, probe, server: met, next: 1, gone: false, lost });
+    let waits = 0;
+    const gone = () => {
+      if (way.gone) return;
+      way.gone = true;
+      way.lost?.();
+      // (After it, or it looks as if the other end had closed the channels.)
+      setTimeout(() => pc.close());
+    };
+    pc.onconnectionstatechange = () => {
+      clearTimeout(waits);
+      if (['failed', 'closed'].includes(pc.connectionState)) gone();
+      // (Nothing has come for seconds by then. It may come back, but a new one is there as soon.)
+      if (pc.connectionState === 'disconnected') waits = setTimeout(gone, 500);
+    };
+    probe.channel.onclose = gone;
+    return way;
+  }
+
+  /** A channel of its own to the computer: the packets', or a connection to its control port. */
+  channel(way, packets) {
+    const c = way.pc.createDataChannel('', packets ? { negotiated: true, id: PACKETS, ordered: false, maxRetransmits: 0 } : { negotiated: true, id: way.next++ });
+    c.binaryType = 'arraybuffer';
+    return c;
+  }
+
+  /** The session is over. */
+  leave() {
+    if (!this.way) return this.close();
+    this.way.lost = null;
+    this.rest = setTimeout(() => this.close(), KEPT_MS);
+  }
+
+  close() {
+    clearTimeout(this.rest);
+    this.stop?.abort();
+    if (this.way) {
+      this.way.lost = null;
+      this.way.gone = true;
+      this.way.pc.close();
+    }
+    this.way = null;
+  }
+}
