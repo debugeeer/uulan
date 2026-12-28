@@ -18,11 +18,15 @@ const ASK = 4;
 /** Those of a network that keeps its ports, for a computer whose doesn't: it may well ask for them. */
 const ASK_MORE = 16;
 const APART_MS = 10;
-const LOOK_MS = 1500, LOOK_LONG_MS = 2500;
+const LOOK_MS = 1500, SILENT_MS = 600;
 /** The second server's answer should be here so long after the first one's. */
 const SECOND_MS = 120;
 /** What was seen before is still true of the network. */
 const KNOWN_MS = 600_000;
+/** So long before a round ends, the next one's connections ask. */
+const EARLY_MS = 500;
+/** Connections for one look: Chrome allows a page 500, those that are closed included. */
+const MOST = 480;
 const AGAIN_MS = 1000, ANSWER_MS = 20_000;
 /** All servers know the question: it is answered by then, or nobody is there. */
 const ALL_TOLD_MS = 8000;
@@ -62,6 +66,26 @@ export function parseCode(typed) {
 }
 export const spaced = (digits) => digits.replace(/\D/g, '').replace(/(\d{3})(?=\d)/g, '$1 ');
 
+/** What happens while a way is looked for, for the logs: in the end the computer's has it as well. */
+class Notes {
+  constructor() {
+    this.began = performance.now();
+    this.all = [];
+  }
+
+  add(what) {
+    const s = ((performance.now() - this.began) / 1000).toFixed(2);
+    if (this.all.length < 60) this.all.push(`${s.padStart(6)} ${what.slice(0, 600)}`);
+  }
+
+  toString() {
+    return this.all.join('\n');
+  }
+}
+/** How many there are of each: "3 failed, 1 new". */
+const counted = (all) => [...new Set(all)].map((v) => `${all.filter((w) => w === v).length} ${v}`).join(', ') || 'none';
+const listed = (all) => (all.length ? all.slice(0, 16).join(' ') + (all.length > 16 ? ` and ${all.length - 16} more` : '') : 'none');
+
 // ---- meeting ----
 
 /** The servers that `name` (with its port) stands for: those in its TXT records, "uulan=1.2.3.4:8443",
@@ -95,8 +119,8 @@ async function keys({ digits }, sign) {
 
 /** A connection to one of the servers (iroh-relay, src/protos): `heard(from, bytes)`. */
 class Line {
-  constructor(server, me, sign, heard) {
-    Object.assign(this, { server, me, sign, heard, up: false, calls: 0 });
+  constructor(server, me, sign, heard, notes) {
+    Object.assign(this, { server, me, sign, heard, notes, up: false, calls: 0 });
     this.ready = new Promise((ready) => (this.met = ready));
     this.call();
   }
@@ -109,6 +133,7 @@ class Line {
       if (this.closed || this.ws !== ws) return;
       this.up = false;
       ws.close();
+      this.notes.add(`${this.server} isn't there, called again`);
       this.call();
     };
     this.late = setTimeout(again, CALL_MS * 1.5 ** this.calls++);
@@ -128,6 +153,7 @@ class Line {
         case 2:
           clearTimeout(this.late);
           this.up = true;
+          this.notes.add(`${this.server} is there`);
           return this.met();
         case 6:
           return this.heard(body.subarray(0, 32), body.subarray(33), this);
@@ -150,8 +176,9 @@ class Line {
 
 /** The talk with one computer, at whatever server it answers. */
 class Talk {
-  constructor(code, sign) {
+  constructor(code, sign, notes) {
     this.sign = sign;
+    this.notes = notes;
     this.number = 0;
     this.me = crypto.getRandomValues(new Uint8Array(32));
     this.lines = [];
@@ -174,7 +201,7 @@ class Talk {
   call(servers) {
     if (this.closed) return;
     for (const s of servers) {
-      const line = new Line(s, this.me, this.sign, (from, b, line) => this.heard(from, b, line));
+      const line = new Line(s, this.me, this.sign, (from, b, line) => this.heard(from, b, line), this.notes);
       this.lines.push(line);
       // What is being asked, it is asked too.
       line.ready.then(() => this.frame && !this.line && !this.told.has(line) && this.tell(line));
@@ -203,19 +230,24 @@ class Talk {
       return;
     }
     if (v.number !== this.waiting?.number) return;
+    if (this.line !== line) this.notes.add(`the computer is at ${line.server}`);
     this.line = line;
     this.waiting.done(v);
+  }
+
+  async sealed(v) {
+    const { host, words } = await this.keys;
+    const iv = crypto.getRandomValues(new Uint8Array(12)), plain = utf8.encode(JSON.stringify(v));
+    const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: this.bound(0) }, words, plain));
+    return join([4], host, [0], iv, sealed);
   }
 
   /** The computer's answer; throws what to tell the user. */
   async ask(v) {
     await this.open;
-    const { host, words } = await this.keys;
-    const number = ++this.number, iv = crypto.getRandomValues(new Uint8Array(12));
-    const plain = utf8.encode(JSON.stringify({ ...v, number }));
-    const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: this.bound(0) }, words, plain));
+    const number = ++this.number;
     // To where it answered, or everywhere as soon as one is there.
-    this.frame = join([4], host, [0], iv, sealed);
+    this.frame = await this.sealed({ ...v, number });
     this.told = new Set();
     const answer = new Promise((done) => (this.waiting = { number, done }));
     let until = performance.now() + ANSWER_MS, all = false;
@@ -225,6 +257,8 @@ class Talk {
       const got = await Promise.race([answer, sleep(AGAIN_MS)]);
       if (got) {
         this.frame = null;
+        // (Older ones don't.)
+        this.hearsOver = !!got.over;
         return got;
       }
       if (this.closed) throw new Error('closed');
@@ -234,6 +268,11 @@ class Talk {
       }
       if (performance.now() > until) throw new Error(this.told.size ? NOBODY : NO_SERVER);
     }
+  }
+
+  /** Tells the computer that it is over, with what was noted here. */
+  async over(notes) {
+    if (this.hearsOver && this.line?.up) this.line.send(await this.sealed({ number: ++this.number, round: 0, over: `${navigator.userAgent}\n${notes}` }));
   }
 
   close() {
@@ -248,6 +287,8 @@ class Talk {
 class Probe {
   constructor(stun, certificates, through) {
     this.seen = [];
+    this.asks = stun.length;
+    this.kind = stun === STUN_6 ? 'IPv6 or home' : 'own';
     // (Some servers answer over both: two addresses of one connection would look like changing ports.)
     const six = stun === STUN_6;
     this.began = performance.now();
@@ -271,7 +312,7 @@ class Probe {
   /** Whether it has seen all there is to see. (The browser says so itself only once every name that
    * can't be looked up has timed out; and nothing when two servers see the same.) */
   get looked() {
-    if (this.complete || this.seen.length > 1) return true;
+    if (this.complete || this.seen.length >= Math.max(this.asks, 2)) return true;
     return !!this.first && performance.now() - this.first > Math.max(SECOND_MS, (this.first - this.began) * 0.6);
   }
 
@@ -313,41 +354,71 @@ async function addresses() {
 /** Where this system takes the ports for its connections from. */
 const PORTS = /Android|Linux|CrOS/.test(navigator.userAgent) ? [32768, 60999] : [49152, 65535];
 
-/** How this network is: each connection has one address for everybody (`own`), or not (`seen`). */
+const portOf = (at) => at.slice(at.lastIndexOf(':') + 1), ipOf = (at) => at.slice(0, at.lastIndexOf(':'));
+
+/** How this network is. `own`: connections that have one port for everybody; if it has several addresses,
+ * `lines` is where each of them may be. Otherwise `seen`: what they all were seen as. */
 async function look(probes, silent) {
   const began = performance.now(), passed = () => performance.now() - began;
   const enough = () => probes.filter((p) => p.looked).length >= probes.length * 0.75;
-  while (!enough() && passed() < (probes.some((p) => p.seen.length) ? LOOK_MS : silent ? LOOK_MS / 2 : LOOK_LONG_MS)) await sleep(20);
+  while (!enough() && passed() < (probes.some((p) => p.seen.length) ? LOOK_MS : silent ? SILENT_MS : LOOK_MS)) await sleep(20);
   const some = probes.filter((p) => p.seen.length);
-  if (some.every((p) => p.seen.length === 1)) return { own: some, seen: [], now: 0 };
-  const port = (at) => +at.slice(at.lastIndexOf(':') + 1);
   // (Those that are counted are given out in this order; the others in none.)
-  const now = some.flatMap((p) => p.seen).sort((a, b) => port(a) - port(b));
+  const now = some.flatMap((p) => p.seen).sort((a, b) => portOf(a) - portOf(b)), ips = [...new Set(now.map(ipOf))];
+  if (some.every((p) => new Set(p.seen.map(portOf)).size === 1)) {
+    if (some.every((p) => p.seen.length === 1)) return { own: some, lines: [], seen: [], now: 0, several: ips.length > 1 };
+    const lines = some.map((p) => ips.slice(0, 8).map((ip) => `${ip}:${portOf(p.seen[0])}`));
+    return { own: some, lines, seen: now, now: now.length, several: true };
+  }
   const t = performance.now();
   before = before.filter(([at]) => t - at < KNOWN_MS);
   const seen = [...before.map(([, a]) => a), ...now].slice(-128);
   before.push(...now.map((a) => [t, a]));
-  return { own: [], seen, now: now.length };
+  return { own: [], lines: [], seen, now: now.length, several: ips.length > 1 };
 }
 
 /** Rounds of tries, each as the computer says; null: none got through. */
-async function rounds(talk, probe, state) {
-  let last = [], ip = [];
-  for (let round = 0; !state.over; round++) {
-    const mine = [], add = (stun) => (mine.push(probe(stun)), mine.at(-1));
-    const six = add(STUN_6), asking = [];
+async function rounds(talk, probe, state, notes) {
+  let last = [], ip = [], servers = [], sites = null;
+  /** The connections of a round, and how the network is. */
+  const prepare = async () => {
+    const mine = [], asking = [];
+    const add = (stun) => {
+      const p = state.over ? null : probe(stun);
+      if (p) mine.push(p);
+      return p;
+    };
+    const six = add(STUN_6);
     const grow = async (n) => {
-      for (let i = 0; i < n && !state.over; i++) {
-        const k = asking.length;
-        asking.push(add([STUN[k % STUN.length], STUN[(k + 1) % STUN.length]]));
+      for (let i = 0; i < n; i++) {
+        // (Of the servers the computer knows, more: that shows more of this network's addresses.)
+        const k = asking.length, [of, n] = servers.length ? [servers, Math.min(5, servers.length)] : [STUN, 2];
+        const p = add(Array.from({ length: n }, (_, i) => of[(k * (n - 1) + i) % of.length]));
+        if (!p) return;
+        asking.push(p);
         await sleep(APART_MS);
       }
     };
+    const ask = () => (sites ??= addresses().then((all) => (ip = all)));
+    sleep(SILENT_MS).then(() => asking.some((p) => p.seen.length) || ask());
     await grow(ASK);
-    let grown = null;
-    let net = await look(asking, ip.length > 0);
-    if (!net.own.length && !net.seen.length && !ip.length) ip = await addresses();
-    const about = () => ({ round, own: net.own.map((p) => p.seen[0]), seen: net.seen, now: net.now, ip, ports: PORTS, six: six.seen.filter((a) => a[0] === '[') });
+    const net = await look(asking, ip.length > 0);
+    if (net.several || !net.own.length || last.length) ask();
+    if (!net.own.length && !net.seen.length) await sites;
+    // (Which of its addresses connections over TCP have, if those are to be tried at once.)
+    else if (net.several) await Promise.race([sites, sleep(400)]);
+    return { mine, asking, add, grow, six, net };
+  };
+  let next = prepare();
+  for (let round = 0; !state.over; round++) {
+    const r = await next, { mine, asking, add, grow, six } = r;
+    let { net } = r, grown = null;
+    const about = () => {
+      const own = net.lines.length ? [] : net.own.map((p) => p.seen[0]);
+      const how = own.length ? `one port each: ${listed(own)}` : net.lines.length ? `one port each, on several addresses: ${listed(net.seen)}` : net.seen.length ? `ports change: ${listed(net.seen.slice(-net.now))}` : `no UDP; seen by websites as ${listed(ip)}`;
+      notes.add(`round ${round}: ${asking.length} asked STUN; ${how}; IPv6: ${six ? listed(six.seen) : 'none'}`);
+      return { round, own, lines: net.lines, seen: net.seen, now: net.now, ip, ports: PORTS, six: six?.seen.filter((a) => a[0] === '[') ?? [] };
+    };
     if (net.own.length) grown = grow(ASK_MORE - ASK);
     let to = await talk.ask(about());
     while (to.more && !state.over) {
@@ -357,17 +428,29 @@ async function rounds(talk, probe, state) {
       to = await talk.ask(about());
     }
     if (state.over) return null;
+    servers = to.stun ?? [];
     // (One that is about to get through may do so until now.)
     last.forEach((p) => p !== state.won && p.close());
     last = mine;
-    const go = [six.go(to, [...to.six, ...to.here]), ...net.own.map((p, i) => p.go(to, to.own[i] ?? []))];
-    const [n, places] = to.new;
-    for (let i = 0; i < Math.min(n, 96) && !state.over; i++) {
-      go.push(add([]).go(to, places, to.tcp));
-      if (i % 8 === 7) await sleep(4);
-    }
-    await Promise.allSettled(go);
-    await sleep(to.within);
+    const go = [six?.go(to, [...to.six, ...to.here]), ...net.own.map((p, i) => p.go(to, to.own[i] ?? []))];
+    const some = async ([n, places], tcp) => {
+      for (let i = 0; i < n; i++) {
+        const p = add([]);
+        if (!p) return;
+        p.kind = tcp ? 'new over TCP' : 'new over UDP';
+        go.push(p.go(to, places, tcp));
+        if (i % 8 === 7) await sleep(4);
+      }
+    };
+    await some(to.new, false);
+    await some(to.also ?? [0, []], true);
+    const failed = (await Promise.allSettled(go)).filter((g) => g.status === 'rejected').map((g) => String(g.reason));
+    notes.add(`round ${round}: tries ${to.own.length} own, ${to.new[0]} new over UDP, ${to.also?.[0] ?? 0} over TCP, for ${to.within} ms${failed.length ? `; not started: ${counted(failed)}` : ''}`);
+    await sleep(to.within - EARLY_MS);
+    if (!to.last) next = prepare();
+    await sleep(EARLY_MS);
+    if (state.over) return null;
+    notes.add(`round ${round}: nothing yet: ${counted(mine.map((p) => `${p.kind} ${p.pc.iceConnectionState}`))}`);
     if (to.last) return null;
   }
   return null;
@@ -376,27 +459,42 @@ async function rounds(talk, probe, state) {
 /** A way to the computer with that 设备码: {pc, probe}. Throws what to tell the user. */
 async function find(code, sign, signal) {
   if (!globalThis.RTCPeerConnection) throw new Error(NO_WEBRTC);
-  const talk = new Talk(code, sign), all = new Set(), state = { over: false, won: null };
+  const notes = new Notes(), talk = new Talk(code, sign, notes), all = new Set(), state = { over: false, won: null };
+  let end = 'stopped';
   try {
     const certificate = await RTCPeerConnection.generateCertificate({ name: 'ECDSA', namedCurve: 'P-256' });
     let got;
     const through = new Promise((r) => (got = r));
+    /** null: there can be no more. */
     const probe = (stun) => {
-      const p = new Probe(stun, [certificate], (p) => {
-        state.won ??= p;
-        got(state.won);
-      });
-      all.add(p);
-      return p;
+      if (all.size >= MOST) return null;
+      try {
+        const p = new Probe(stun, [certificate], (p) => {
+          state.won ??= p;
+          got(state.won);
+        });
+        all.add(p);
+        return p;
+      } catch (e) {
+        notes.add(`no more than ${all.size} connections: ${e.message}`);
+        return null;
+      }
     };
     const stopped = new Promise((_, no) => signal.addEventListener('abort', () => no(new Error('stopped')), { once: true }));
-    const won = await Promise.race([through, rounds(talk, probe, state), stopped]);
+    const won = await Promise.race([through, rounds(talk, probe, state, notes), stopped]);
     if (!won) throw new Error(NOT_STRAIGHT);
+    end = `through, by one of those: ${won.kind}`;
     return { pc: won.pc, probe: won };
+  } catch (e) {
+    end = signal.aborted ? 'stopped' : e.message;
+    throw e;
   } finally {
     state.over = true;
-    talk.close();
+    notes.add(end);
+    console.log(`外网直连:\n${notes}`);
     for (const p of all) if (p !== state.won || signal.aborted) p.close();
+    // (It isn't waited for.)
+    talk.over(notes).catch(() => {}).finally(() => talk.close());
   }
 }
 

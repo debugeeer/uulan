@@ -54,7 +54,7 @@ let stats = null;
 // ---- the picture's place, and what of the window it gets ----
 
 /** What this browser keeps for fingers: the core's settings are the same on a computer. */
-const prefs = { mode: 'trackpad', sensitivity: 1, natural: true, buttons: true, buzz: true, hide: 'never', awake: true, ...store.get('touch', {}) };
+const prefs = { mode: 'trackpad', sensitivity: 1, natural: true, buttons: true, buzz: true, hide: 'never', awake: true, keyboard: 'ime', ...store.get('touch', {}) };
 const buzz = () => prefs.buzz && navigator.vibrate?.(15);
 
 const touch = new Touch(layout, {
@@ -293,12 +293,15 @@ new Mouse(stage, {
   },
 });
 const soft = new SoftKeyboard({
-  core,
+  tab: prefs.keyboard,
+  used: (tab) => pref('keyboard', tab),
   ask,
   codes: {},
+  layouts: null,
   os: () => (session?.os === 0 ? 'mac' : 'windows'),
   combos: () => ui?.items.Combo ?? [],
   pick: (id) => pick(id),
+  buzz,
   arrange: () => arrange(),
 });
 const mouse = new MouseButtons({
@@ -758,6 +761,7 @@ addEventListener('pagehide', () => {
 });
 document.addEventListener('visibilitychange', () => {
   const on = !document.hidden;
+  if (!on) soft.lift();
   ask({ do: 'visible', on });
   if (on && session) {
     audio?.resume();
@@ -785,6 +789,7 @@ const events = {
     options = e;
     settings = { ...e.settings, ...settings };
     keyboard.s.codes = soft.s.codes = e.keys;
+    soft.s.layouts = e.pc_keyboard;
     about.push(['版本', e.version]);
     drawSettings();
     begin();

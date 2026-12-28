@@ -175,13 +175,18 @@ dialog::backdrop { background: rgb(0 0 0 / .45); }
 #dock .keys { grid-column: 1 / -1; height: 46vh; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: none; touch-action: pan-y; padding: 8px 4px 8px 0; display: grid; align-content: start; gap: 10px; }
 .combos { display: grid; grid-template-columns: repeat(auto-fill, minmax(132px, 1fr)); gap: 8px; } .combos button { flex-direction: column; gap: 2px; min-height: 46px; padding: 4px 6px; border-radius: 10px; font-size: 13px; line-height: 1.25; } .combos small { font-size: 11px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(52px, 1fr)); gap: 6px; } .grid .key { min-width: 0; height: 36px; padding: 0; }
+/* 电脑键盘 (pc_keyboard.js). A key has its part of the gaps around it, so that no touch falls between two. */
+.pc { grid-column: 1 / -1; margin: 0 -2px 3px -6px; --row: clamp(28px, 6dvh, 46px); } .pc.wide { --row: clamp(34px, 10dvh, 52px); }
+.pc > div { display: flex; height: var(--row); max-width: calc(var(--units) * 64px); margin: 0 auto; } .pc [role=button] { flex: none; padding: 2.5px; container-type: inline-size; touch-action: none; -webkit-touch-callout: none; }
+.pc i { position: relative; display: grid; place-items: center; height: 100%; border-radius: 7px; overflow: hidden; background: rgb(255 255 255 / .09); font-style: normal; pointer-events: none; } .pc .types i { background: rgb(255 255 255 / .18); } .pc .down i { background: rgb(255 255 255 / .5); } .pc [aria-pressed=true] i { background: var(--main); }
+.pc b { font-size: 17px; font-weight: 500; line-height: 1; } .pc .word { font-size: 12.5px; } .pc .narrow { font-size: min(12.5px, 27cqw); } .pc small { position: absolute; top: 3px; right: 4px; font-size: 10.5px; line-height: 1; color: rgb(255 255 255 / .58); }
 #veil { position: absolute; inset: 0; touch-action: none; }
 @media (orientation: portrait) {
   #rail, .camera-left #rail { top: auto; left: 0; width: auto; height: calc(60px + var(--bottom)); padding: 0 0 var(--bottom); flex-direction: row; } #rail .icon { width: 21px; height: 21px; } #rail button { gap: 4px; } #rail.away { transform: translateY(100%); }
   #rail .dots { left: 0; right: 0; top: 4px; bottom: auto; flex-direction: row; }
   #rail-tab, .camera-left #rail-tab { right: auto; left: 50%; top: auto; bottom: max(4px, calc(var(--bottom) - 8px)); width: 76px; height: 40px; margin: 0 0 0 -38px; } #rail-tab::before { inset: 18px 0 0; border-radius: 10px; } #rail-tab .icon { left: 0; top: 9px; rotate: none; }
   #panel, .camera-left #panel { left: 0; right: 0; top: auto; bottom: calc(60px + var(--bottom)); width: auto; height: min(58%, 560px); padding-top: 6px; border-radius: 18px 18px 0 0; animation-name: from-below; }
-  #dock { grid-template-columns: 1fr auto; } .strip { grid-row: 2; grid-column: 1 / -1; height: 42px; margin-right: 4px; } #dock .keys { grid-row: 3; height: min(320px, 38vh); }
+  #dock { grid-template-columns: 1fr auto; } .strip { grid-row: 2; grid-column: 1 / -1; height: 42px; margin-right: 4px; } #dock .keys { grid-row: 3; height: min(320px, 38vh); } .pc { grid-row: 3; }
 }
 
 #transfers { position: absolute; left: 16px; right: calc(var(--taken-right) + 16px); bottom: calc(max(var(--taken-bottom), var(--bottom), 8px) + 8px); display: grid; justify-items: center; gap: 8px; } #over > #transfers { pointer-events: none; }
