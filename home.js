@@ -273,11 +273,11 @@ export class Home {
             again();
           }, { label: '画质' })),
         v.quality === 'Custom' && slider('码率上限', { value: v.custom_mbps, min: 2, max: 400, step: 2, say: (n) => `${n} Mbit/s`, set: (n) => set('custom_mbps', n) }),
-        list('max_resolution', '传输分辨率上限', stream.resolutions.map((r) => [r.id, r.label]), '对方显卡跟不上时再降低'),
+        list('max_resolution', '传输分辨率上限', stream.resolutions.map((r) => [r.id, r.label]), '对方编码 4K 太慢、帧率上不去时再限制'),
         list('codec', '编码', stream.codecs.map((c) => [c.id, c.label, c.id === 'Hevc' && !can.hevc]), can.hevc ? null : '这个浏览器不能解码 HEVC，用 H.264'),
         flag('regions', '局部更新', can.regions ? '控制 Mac 时只传屏幕上变化的部分' : '这个浏览器用不了（需要 WebGPU 或 WebGL 2）', !can.regions),
         flag('chroma_444', '4:4:4 清晰文字', can.regions_444 || can.hevc_444 ? '小字和彩色文字更清楚，占用更多带宽' : '这个浏览器拿不到完整的色彩', !can.regions_444 && !can.hevc_444),
-        flag('cursor_in_video', '光标画进视频', '默认用本地光标，鼠标手感不受画面延迟影响')),
+        flag('cursor_in_video', '光标画进视频', '显示对方画面里的鼠标指针；关着时用本机的，手感更快')),
       heading('声音与剪贴板'),
       card(flag('audio', '声音', '播放对方电脑的声音'), flag('clipboard', '剪贴板同步', '两边复制的文字和图片互通')),
     ];

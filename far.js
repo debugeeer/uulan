@@ -1,10 +1,11 @@
-// 外网直连 from a page: finds the computer by its 设备码 at iroh's servers or one's own, tells it
+// 外网直连 from a page: finds the computer by its 设备码 at one's own servers or iroh's, tells it
 // how this network is, and has as many WebRTC connections as it says try the ways it says, until one gets through.
 // What to try is thought out there (crates/p2p/src/web), as between two uulans. Nothing of the
 // session goes over a server.
 
 const SERVERS = ['aps1-1', 'euc1-1', 'use1-1', 'usw1-1'].map((n) => `wss://${n}.relay.n0.iroh.link`);
-/** Where uulan's own are told, besides those; '': there are none (crates/p2p/src/servers.rs). */
+/** Where uulan's own are told, which are asked before those; '': there are none. It is no server itself
+ * (crates/p2p/src/servers.rs). */
 const OURS = 'uulan.grok.eat';
 /** They look names up for pages. */
 const NAMES = ['https://dns.alidns.com/resolve', 'https://cloudflare-dns.com/dns-query'];
@@ -30,6 +31,8 @@ const MOST = 480;
 const AGAIN_MS = 1000, ANSWER_MS = 20_000;
 /** All servers know the question: it is answered by then, or nobody is there. */
 const ALL_TOLD_MS = 8000;
+/** One's own servers have so long before iroh's are called (HEAD_START in crates/p2p/src/lib.rs). */
+const HEAD_START_MS = 1000;
 /** A server that isn't there by then is called anew: what got lost would be sent again ever later. */
 const CALL_MS = 4000;
 /** A way nobody uses is there for the next session so long. */
@@ -102,7 +105,7 @@ async function behind(name) {
   const told = await Promise.any((globalThis.uulanNames ?? NAMES).map(ask)).catch(() => []);
   const all = told.flatMap((r) => /^\s*uulan=(.*)$/i.exec(r)?.[1].split(/[ ,;]+/) ?? []).map((s) => s.replace(/^https:\/\//, '').replace(/\/$/, ''));
   const good = [...new Set(all)].filter((s) => /^([\w.-]+|\[[\da-f:]+\])(:\d{1,5})?$/i.test(s));
-  return good.length ? good.slice(0, 4) : [name];
+  return good.length ? good.slice(0, 4) : name === OURS ? [] : [name];
 }
 
 /** What both make of the 设备码: the computer's name at the servers, and the key for what is said there. */
@@ -185,17 +188,31 @@ class Talk {
     this.keys = keys(code, sign);
     this.waiting = null;
     const own = code.server || OURS;
-    // Called at once, one's own as soon as it is known where they are.
-    const others = own ? behind(own).then((all) => all.map((s) => `wss://${s}`)) : Promise.resolve([]);
+    const told = own ? behind(own) : Promise.resolve([]);
     this.open = Promise.all([this.keys, sign(this.me)]).then(([, name]) => {
       this.name = name.slice(0, 32);
-      // (Servers on this computer: tests.)
-      this.call(globalThis.uulanServers ?? SERVERS);
-      others.then((all) => {
-        this.call(all);
-        this.all = true;
-      });
+      this.meet(told);
     });
+  }
+
+  /** Calls one's own servers; and iroh's, if there are none, or once those don't lead to the computer. */
+  async meet(told) {
+    let some = null;
+    const own = told.then((all) => {
+      this.call(all.map((s) => `wss://${s}`));
+      some = all.length > 0;
+    });
+    // (As long as nothing is asked, it's enough that one is there.)
+    const good = () => this.line?.up || (!this.frame && this.lines.some((l) => l.up));
+    for (let since = performance.now(); some !== false && performance.now() - since < HEAD_START_MS; await sleep(50)) {
+      if (this.closed) return;
+      if (good()) since = performance.now();
+    }
+    if (some) this.notes.add("not found there soon enough: iroh's servers too");
+    // (Servers on this computer: tests.)
+    this.call(globalThis.uulanServers ?? SERVERS);
+    await own;
+    this.all = true;
   }
 
   call(servers) {
