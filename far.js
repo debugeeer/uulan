@@ -5,7 +5,7 @@
 
 const SERVERS = ['aps1-1', 'euc1-1', 'use1-1', 'usw1-1'].map((n) => `wss://${n}.relay.n0.iroh.link`);
 /** Where uulan's own are told, besides those; '': there are none (crates/p2p/src/servers.rs). */
-const OURS = '';
+const OURS = 'uulan.grok.eat';
 /** They look names up for pages. */
 const NAMES = ['https://dns.alidns.com/resolve', 'https://cloudflare-dns.com/dns-query'];
 /** They tell what address one is seen as (crates/p2p/src/stun.rs). */
