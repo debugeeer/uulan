@@ -3,7 +3,7 @@
 :root {
   color-scheme: light;
   --bg: #fafafa; --side: #f0f0f1; --card: #fff; --line: #dfdfe0; --text: #242529; --dim: #6b6c70; --hover: #ebebec; --press: #dfdfe0;
-  --main: #4a6ad8; --link: #4a6ad8; --good: #4d8a40; --warn: #97680b; --bad: #c2412f; --well: #ebebec; --lift: #fff; --lift-text: #242529; --menu: #fff; --off: #c9c9cc;
+  --main: #4a6ad8; --link: #4a6ad8; --good: #4d8a40; --warn: #97680b; --bad: #c2412f; --well: #ebebec; --lift: #fff; --lift-text: #242529; --menu: #fff; --off: #c9c9cc; --field: #f3f3f4; --pill: #4a6ad81f;
   --shadow: 0 10px 32px rgb(0 0 0 / .18), 0 1px 3px rgb(0 0 0 / .12);
   --bar: 0px; --taken-right: 0px; --taken-bottom: 0px; /* what is over the picture at its edges (main.js `arrange`) */
   --top: env(safe-area-inset-top, 0px); --right: env(safe-area-inset-right, 0px); --bottom: env(safe-area-inset-bottom, 0px); --left: env(safe-area-inset-left, 0px);
@@ -12,13 +12,13 @@
 :root[data-theme=dark] {
   color-scheme: dark;
   --bg: #282c33; --side: #2f343e; --card: #2f343e; --line: #3e4450; --text: #dce0e5; --dim: #a0a7b4; --hover: #363c46; --press: #454a56;
-  --main: #3b7dd8; --link: #74ade8; --good: #a1c181; --warn: #dec184; --bad: #e88b8f; --well: #23262d; --lift: #454a56; --lift-text: #fff; --menu: #2f343e; --off: #565c69;
+  --main: #3b7dd8; --link: #74ade8; --good: #a1c181; --warn: #dec184; --bad: #e88b8f; --well: #23262d; --lift: #454a56; --lift-text: #fff; --menu: #2f343e; --off: #565c69; --field: #23262d; --pill: #74ade82e;
 }
 @media (prefers-color-scheme: dark) {
   :root[data-theme=system] {
     color-scheme: dark;
     --bg: #282c33; --side: #2f343e; --card: #2f343e; --line: #3e4450; --text: #dce0e5; --dim: #a0a7b4; --hover: #363c46; --press: #454a56;
-    --main: #3b7dd8; --link: #74ade8; --good: #a1c181; --warn: #dec184; --bad: #e88b8f; --well: #23262d; --lift: #454a56; --lift-text: #fff; --menu: #2f343e; --off: #565c69;
+    --main: #3b7dd8; --link: #74ade8; --good: #a1c181; --warn: #dec184; --bad: #e88b8f; --well: #23262d; --lift: #454a56; --lift-text: #fff; --menu: #2f343e; --off: #565c69; --field: #23262d; --pill: #74ade82e;
   }
 }
 .night {
@@ -77,24 +77,27 @@ input[type=checkbox] { width: 17px; height: 17px; accent-color: var(--main); mar
 #nav button { justify-content: flex-start; border: 0; background: none; padding: 8px 10px; } #nav button:hover { background: var(--hover); } #nav [aria-current=page] { background: var(--press) !important; font-weight: 600; }
 #home main { width: 100%; max-width: 860px; margin: 0 auto; padding: max(28px, var(--top)) max(28px, var(--right)) 40px 28px; display: grid; gap: 18px; } #page-settings { max-width: 700px !important; }
 #home main > header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-#devices, #settings { display: grid; gap: 10px; } #settings h3:not(:first-child), #devices h3 { margin-top: 14px; }
-.devices { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); gap: 10px; }
+#settings { display: grid; gap: 10px; } #settings h3:not(:first-child) { margin-top: 14px; }
+/* 局域网 and 外网. */
+.area { display: grid; gap: 12px; } .area + .area { margin-top: 10px; }
+.area > header { display: flex; align-items: center; gap: 4px; min-height: 36px; } .area h2 { flex: 1; display: flex; align-items: center; gap: 10px; font-size: 18px; font-weight: 650; padding-left: 4px; } .area h2 .icon { width: 20px; height: 20px; color: var(--link); }
+.link { border: 0; background: none; color: var(--link); padding: 6px 8px; } .link .icon { width: 15px; height: 15px; stroke-width: 2; }
+.devices { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(340px, 100%), 1fr)); gap: 12px; } .devices:empty { display: none; }
 .device { position: relative; display: flex; background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
-.device .open { flex: 1; min-width: 0; display: flex; gap: 13px; padding: 14px; border: 0; border-radius: 0; background: none; text-align: left; justify-content: flex-start; }
-.screen { width: 44px; height: 44px; border-radius: 10px; display: grid; place-items: center; background: var(--hover); color: var(--dim); flex: none; } .screen .icon { width: 24px; height: 24px; } .device.on .screen { color: var(--link); }
-.who { flex: 1; min-width: 0; white-space: normal; } .who > * { display: block; overflow: hidden; text-overflow: ellipsis; } .who strong { font-size: 15px; white-space: nowrap; } .state i { display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--off); vertical-align: 1px; } .on .state i { background: #3fae5a; }
-.do { color: var(--link); font-size: 13px; flex: none; } .device .forget { position: absolute; right: 6px; top: 6px; border: 0; padding: 5px; background: none; color: var(--dim); opacity: 0; } .forget .icon { width: 14px; height: 14px; }
-.device:hover .forget, .forget:focus-visible { opacity: 1; }
-#by-address { display: grid; gap: 10px; margin-top: 6px; } #manual { display: flex; gap: 8px; } #manual input { flex: 1; } #manual button { padding: 6px 20px; }
-#by-address .bad { color: var(--bad); } [data-site] #devices:not(:has(.device)) { display: none; }
-[data-site] #address { font-size: 22px; padding: 11px 14px; font-variant-numeric: tabular-nums; } [data-site] #address::placeholder { font-size: 17px; }
-#where-picture { width: min(360px, 100%); margin: 22px auto 0; display: block; font-size: 10px; fill: var(--text); stroke-linecap: round; stroke-linejoin: round; }
-#where-picture .window { fill: var(--card); stroke: var(--line); } #where-picture .edge { stroke: var(--line); } #where-picture .quiet { fill: var(--press); } #where-picture .faint { stroke: var(--press); stroke-width: 5; } #where-picture .small { font-size: 8.5px; }
-#where-picture .on { fill: var(--main); } #where-picture .knob { fill: #fff; } #where-picture .number { font-size: 15px; font-weight: 600; fill: var(--link); font-variant-numeric: tabular-nums; } #where-squares { fill: var(--text); }
-#where-picture .phone { fill: var(--bg); stroke: var(--dim); stroke-width: 2; } #where-picture .look { fill: none; stroke: var(--link); }
+.device .open { flex: 1; min-width: 0; display: flex; gap: 14px; padding: 14px 14px 14px 18px; min-height: 72px; border: 0; border-radius: 0; background: none; text-align: left; justify-content: flex-start; }
+.open > .icon { width: 25px; height: 25px; color: var(--dim); } .on .open > .icon { color: var(--link); } .device:not(.on) strong { color: var(--dim); }
+.who { flex: 1; min-width: 0; white-space: normal; } .who > * { display: flex; align-items: center; gap: 8px; min-width: 0; } .who > small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.who strong { font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; } .tag { flex: none; color: var(--link); background: var(--pill); padding: 1px 7px; border-radius: 9px; font-size: 11px; }
+.do { color: var(--link); background: var(--pill); font-size: 13.5px; font-weight: 600; flex: none; padding: 5px 14px; border-radius: 16px; }
+.device .forget { flex: none; align-self: center; margin: 0 8px 0 -8px; border: 0; padding: 9px; background: none; color: var(--dim); } .forget .icon { width: 14px; height: 14px; }
+@media (hover: hover) { .device .forget { position: absolute; right: 1px; top: 1px; margin: 0; padding: 4px; opacity: 0; } .device:hover .forget, .forget:focus-visible { opacity: 1; } }
+#manual input { width: 100%; font-size: 20px !important; font-weight: 600; padding: 11px 15px !important; border-radius: 12px !important; background: var(--field) !important; font-variant-numeric: tabular-nums; } #manual input::placeholder { color: var(--dim); opacity: .8; }
+#wrong { padding: 0 6px; font-size: 13px; }
+#where-picture { margin: 6px 0 8px; text-align: center; color: var(--dim); font-size: 13.5px; } #where-picture svg { display: block; width: min(360px, 100%); margin: 0 auto 12px; fill: var(--text); font-weight: 650; stroke-linecap: round; font-variant-numeric: tabular-nums; }
+#where-picture .window { fill: var(--bg); stroke: var(--line); stroke-width: 1.5; } #where-picture .edge { stroke: var(--line); stroke-width: 1.5; } #where-picture .quiet { fill: var(--off); } #where-picture .faint { stroke: var(--off); stroke-width: 6; }
+#where-picture .chosen { fill: var(--pill); } #where-picture .blue { fill: var(--link); } #where-picture .card-there { fill: var(--card); stroke: var(--link); stroke-width: 1.8; } #where-picture .globe { fill: none; stroke: var(--link); stroke-width: 1.8; } #where-picture .on { fill: var(--main); } #where-picture .knob { fill: #fff; }
 .trouble { padding: 11px 14px; border-radius: 10px; color: var(--bad); border: 1px solid currentColor; background: var(--card); }
 #rescan:disabled .icon { animation: spin 1s linear infinite; }
-@media (hover: none) { .device .forget { opacity: .7; } .device:has(.forget) .do { margin-right: 22px; } }
 @media (max-width: 760px) {
   /* (Nothing `fixed` at the bottom: Safari would keep its colour around the page during a session.) */
   #home { display: flex; flex-direction: column; align-items: stretch; overflow: hidden; }
@@ -106,7 +109,7 @@ input[type=checkbox] { width: 17px; height: 17px; accent-color: var(--main); mar
 
 dialog { border: 1px solid var(--line); border-radius: 14px; background: var(--menu); color: var(--text); padding: 20px; width: min(380px, calc(100vw - 32px)); box-shadow: var(--shadow); }
 dialog::backdrop { background: rgb(0 0 0 / .45); }
-#password form { display: grid; gap: 14px; } #password p { font-size: 13px; margin-top: -8px; } #password .ends button { min-width: 76px; }
+#password form, #ip form { display: grid; gap: 14px; } #password p { font-size: 13px; margin-top: -8px; } .ends button { min-width: 76px; }
 .ends { display: flex; justify-content: flex-end; gap: 8px; }
 .field { position: relative; } .field input { width: 100%; padding: 9px 42px 9px 11px !important; } .field button { position: absolute; right: 3px; top: 50%; transform: translateY(-50%); border: 0; background: none; padding: 7px 9px; color: var(--dim); } .field [aria-pressed=true] { color: var(--link); }
 

@@ -25,26 +25,31 @@
     <button data-page="settings" aria-current="false">设置</button>
   </nav>
   <main id="page-devices">
-    <header><div><h1>设备</h1><p id="via" class="dim">正在准备…</p></div><button id="rescan"><span>刷新</span></button></header>
+    <header><div><h1>设备</h1><p id="via" class="dim">正在准备…</p></div></header>
     <p id="trouble" class="trouble" role="alert" hidden></p>
-    <div id="devices"></div>
-    <section id="by-address">
-      <h3 id="by-code">连接其他电脑</h3>
-      <form id="manual">
-        <input id="address" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="设备码或地址" aria-describedby="where">
-        <button class="main">连接</button>
-      </form>
-      <p id="where" class="hint" aria-live="polite"></p>
-      <svg id="where-picture" viewBox="0 0 320 176" role="img" aria-label="被控电脑上 uulan 的「本机」页：二维码和设备码" hidden>
-        <rect class="window" x="8" y="6" width="236" height="150" rx="10"/><path class="edge" d="M66 6v150"/>
-        <circle class="quiet" cx="20" cy="17" r="2.6"/><circle class="quiet" cx="29" cy="17" r="2.6"/><circle class="quiet" cx="38" cy="17" r="2.6"/>
-        <rect class="quiet" x="16" y="34" width="42" height="13" rx="4"/><text class="small" x="37" y="43.6" text-anchor="middle">本机</text>
-        <path class="faint" d="M18 58h30M18 72h24"/>
-        <text x="80" y="32">允许从外网直连</text><rect class="on" x="206" y="22" width="24" height="13" rx="6.5"/><circle class="knob" cx="223.5" cy="28.5" r="4.7"/>
-        <text class="number" x="80" y="88">123 456</text><text class="number" x="80" y="106">789 012</text>
-        <g id="where-squares"/>
-        <g class="phone"><rect x="250" y="66" width="56" height="102" rx="9"/><path d="M272 73h12"/><path class="look" d="M262 100v-8h8M294 100v-8h-8M262 128v8h8M294 128v8h-8M262 114h32"/></g>
-      </svg>
+    <section id="lan" class="area" hidden>
+      <header><h2>局域网</h2><button id="by-ip" class="link">输入 IP</button><button id="rescan" class="link"><span>刷新</span></button></header>
+      <div id="here" class="devices"></div>
+      <p id="nobody" class="hint" aria-live="polite" hidden></p>
+    </section>
+    <section id="internet" class="area">
+      <header><h2>外网</h2><button id="where" class="link" aria-expanded="false" aria-controls="where-picture" hidden>设备码在哪</button></header>
+      <form id="manual"><input id="address" inputmode="numeric" enterkeyhint="go" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="输入 12 位设备码" aria-label="12 位设备码" aria-describedby="wrong"></form>
+      <p id="wrong" class="bad" role="alert" hidden>设备码不对，再核对一遍</p>
+      <figure id="where-picture" hidden>
+        <svg viewBox="0 0 340 196" role="img" aria-label="另一台电脑上 uulan 的「本机」页：打开「外网」，下面就是设备码">
+          <rect class="window" x="1" y="1" width="338" height="194" rx="12"/><path class="edge" d="M76 2v192"/>
+          <g class="quiet"><circle cx="15" cy="15" r="3.2"/><circle cx="26" cy="15" r="3.2"/><circle cx="37" cy="15" r="3.2"/></g>
+          <path class="faint" d="M18 46h36M18 66h28M18 118h30"/><rect class="chosen" x="9" y="79" width="59" height="23" rx="6"/><text class="blue" x="38.5" y="95" text-anchor="middle" font-size="12.5">本机</text>
+          <rect class="card-there" x="92" y="22" width="232" height="152" rx="12"/>
+          <g class="globe"><circle cx="114" cy="43" r="7"/><ellipse cx="114" cy="43" rx="3" ry="7"/><path d="M107 43h14"/></g><text x="128" y="48.5" font-size="15">外网</text>
+          <rect class="on" x="274" y="33" width="36" height="20" rx="10"/><circle class="knob" cx="300" cy="43" r="7.6"/>
+          <text class="blue" x="107" y="104" font-size="25">123 456</text><text class="blue" x="107" y="135" font-size="25">789 012</text>
+          <path id="where-squares"/>
+        </svg>
+        <figcaption>在另一台电脑的「本机」页打开</figcaption>
+      </figure>
+      <div id="away" class="devices"></div>
     </section>
   </main>
   <main id="page-settings" hidden>
@@ -91,6 +96,13 @@
     <div class="field"><input id="password-text" type="password" placeholder="密码" enterkeyhint="go" autocomplete="current-password" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="密码"><button type="button" id="password-eye" aria-label="显示密码" aria-pressed="false"></button></div>
     <label class="check"><input id="password-keep" type="checkbox">在这个浏览器里记住密码</label>
     <div class="ends"><button value="no" type="button" id="password-no">取消</button><button value="yes" class="main">连接</button></div>
+  </form>
+</dialog>
+<dialog id="ip">
+  <form method="dialog">
+    <h2>输入 IP</h2>
+    <input id="ip-text" placeholder="例如 192.168.1.20" enterkeyhint="go" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" aria-label="IP 地址">
+    <div class="ends"><button value="no" type="button" id="ip-no">取消</button><button value="yes" class="main">下一步</button></div>
   </form>
 </dialog>
 <dialog id="files">

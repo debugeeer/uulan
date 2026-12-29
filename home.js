@@ -26,6 +26,8 @@ export const store = {
 
 /** Somewhere on the internet: over its 设备码. In this network it is as near as ever. */
 export const isFar = (d) => !!d.code && !d.online && !d.here;
+/** What the page's QR code (uu.grok.eat) looks like, a row each. */
+const SQUARES = '1fd817f 1040541 1753c5d 175ae5d 175e35d 1049d41 1fd557f 000a700 1e5039d 00088a2 19d0930 1db3f8c 155a077 0b36ff1 0c4d4d6 12b5931 06563ff 001d915 1fc7157 1045312 174f9fa 1755fdf 17578d6 1058294 1fd94bf';
 /** The page is on a website, not served by a computer that runs uulan. */
 const SITE = 'site' in document.documentElement.dataset;
 
@@ -46,8 +48,14 @@ export class Home {
     this.saved = store.get('devices', []);
     this.found = [];
     this.info = null;
+    $('lan').querySelector('h2').prepend(icon('wifi'));
+    $('internet').querySelector('h2').prepend(icon('globe'));
     $('rescan').prepend(icon('refresh'));
     $('rescan').onclick = () => this.scan();
+    $('where').onclick = () => {
+      this.shown = !this.shown;
+      this.draw();
+    };
     for (const b of $('nav').querySelectorAll('button')) {
       b.prepend(icon(b.dataset.page === 'devices' ? 'display' : 'center'));
       b.onclick = () => this.page(b.dataset.page);
@@ -56,6 +64,7 @@ export class Home {
     typed.oninput = (e) => {
       this.wrong(false);
       const v = typed.value;
+      if (/[^\d\s-]/.test(v) && e.inputType === 'insertFromPaste') return $('manual').requestSubmit();
       if (/[^\d\s-]/.test(v) || typed.selectionEnd < v.length) return;
       typed.value = spaced(v);
       // All there: nothing more to press.
@@ -63,10 +72,26 @@ export class Home {
     };
     $('manual').onsubmit = (e) => {
       e.preventDefault();
-      const v = typed.value.trim(), code = parseCode(v), m = /^\[?([^\]\s]+?)\]?(?::(\d{1,5}))?$/.exec(v);
+      const code = parseCode(typed.value.trim());
+      if (code) {
+        typed.value = '';
+        this.openCode(code);
+      } else if (typed.value.trim()) {
+        this.wrong(true);
+      }
+    };
+    const ip = $('ip-text');
+    $('by-ip').onclick = () => {
+      ip.value = $('ip').returnValue = '';
+      $('ip').showModal();
+      ip.focus();
+    };
+    $('ip-no').onclick = () => $('ip').close('no');
+    $('ip').onclose = () => {
+      const code = parseCode(ip.value), m = /^\[?([^\]\s]+?)\]?(?::(\d{1,5}))?$/.exec(ip.value.trim());
+      if ($('ip').returnValue !== 'yes') return;
       if (code) this.openCode(code);
-      else if (m && !SITE && this.info?.others && /[.:a-z]/i.test(v)) this.open({ host: m[1], port: Number(m[2] ?? 47800), name: m[1] });
-      else if (v) this.wrong(true);
+      else if (m) this.open({ host: m[1], port: Number(m[2] ?? 47800), name: m[1] });
     };
     $('password-no').onclick = () => $('password').close('no');
     const field = $('password-text'), eye = $('password-eye');
@@ -91,39 +116,30 @@ export class Home {
     $('home').scrollTop = $(`page-${name}`).scrollTop = 0;
   }
 
-  /** Nothing to choose from yet: what to look for on the other computer. */
-  first(on) {
-    $('by-code').textContent = on ? '连接电脑' : '连接其他电脑';
-    $('where-picture').toggleAttribute('hidden', !on);
-    if (!on || $('where-squares').firstChild) return;
-    // What a QR code looks like.
-    const rows = ['1111111', '1000001', '1011101', '1011101', '1011101', '1000001', '1111111'], size = 21, k = 3;
-    const at = (x, y) => {
-      const corner = x < 8 && y < 8 ? [x, y] : x > 12 && y < 8 ? [x - 14, y] : x < 8 && y > 12 ? [x, y - 14] : null;
-      return corner ? rows[corner[1]]?.[corner[0]] === '1' : (x * 7 + y * 11 + x * y * 3) % 5 < 2;
-    };
+  /** The other computer's 「本机」 page: where the switch and the code are. */
+  picture(on) {
+    $('where-picture').hidden = !on;
+    if (!on || $('where-squares').hasAttribute('d')) return;
+    const one = 80 / 25;
     let d = '';
-    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) if (at(x, y)) d += `M${166 + x * k} ${62 + y * k}h${k}v${k}h-${k}z`;
-    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    path.setAttribute('d', d);
-    $('where-squares').append(path);
+    SQUARES.split(' ').forEach((row, y) => {
+      for (let x = 0; x < 25; x++) if (parseInt(row, 16) >> (24 - x) & 1) d += `M${229 + x * one} ${76 + y * one}h${one}v${one}h-${one}z`;
+    });
+    $('where-squares').setAttribute('d', d);
   }
 
   wrong(on) {
-    const p = $('where');
-    p.classList.toggle('bad', on);
-    p.textContent = on ? '设备码不对，请再核对一遍' : '设备码在被控电脑的 uulan「本机」页，用手机扫那里的二维码就不用输入';
+    $('wrong').hidden = !on;
+    $('address').setAttribute('aria-invalid', on);
   }
 
   async start() {
-    if (SITE) $('address').inputMode = 'numeric';
     this.info = SITE ? { others: false } : await fetch('api/info', { cache: 'no-store' }).then((r) => r.json());
     $('via').textContent = SITE ? '画面直接传输，不经过服务器' : `由 ${this.info.name} 提供`;
-    $('address').placeholder = this.info.others ? '设备码，或局域网地址' : '12 位设备码';
-    this.wrong(false);
+    $('lan').hidden = SITE;
+    $('by-ip').hidden = $('rescan').hidden = !this.info.others;
     this.draw();
     if (this.info.others) this.scan();
-    else $('rescan').hidden = true;
   }
 
   /** `#123456789012`: from the QR code or the link of the 本机 page. */
@@ -141,7 +157,7 @@ export class Home {
   async scan() {
     const b = $('rescan');
     b.disabled = true;
-    b.lastChild.textContent = '正在搜索';
+    this.draw();
     const known = this.saved.filter((d) => !d.here && d.host).map((d) => `${d.host}:${d.port}`).join(',');
     try {
       this.found = await fetch(`api/devices?saved=${encodeURI(known)}`, { cache: 'no-store' }).then((r) => r.json());
@@ -149,7 +165,7 @@ export class Home {
       // The gateway is away: what is known stays listed.
     }
     b.disabled = false;
-    b.lastChild.textContent = '刷新';
+    this.looked = true;
     this.draw();
   }
 
@@ -171,28 +187,27 @@ export class Home {
   draw() {
     if (!this.info) return;
     const device = (d) => {
-      const far = isFar(d), where = d.here ? '提供这个网页的电脑' : far ? spaced(parseCode(d.code)?.digits ?? '') : d.port === 47800 ? d.host : `${d.host}:${d.port}`;
-      const main = d.displays?.find((x) => x.main) ?? d.displays?.[0];
-      const size = main && `${main.width}×${main.height}${d.displays.length > 1 ? ` 等 ${d.displays.length} 块屏` : ''}`;
+      const far = isFar(d), main = d.displays?.find((x) => x.main) ?? d.displays?.[0];
+      const where = far ? spaced(parseCode(d.code)?.digits ?? '') : d.here ? '提供这个网页的电脑' : !d.online && this.looked ? '没有搜到' : main && `${main.width}×${main.height}`;
       const known = this.saved.some((x) => this.same(x, d));
       return el('div', { class: d.online || far ? 'device on' : 'device' },
         el('button', { class: 'open', onclick: () => this.open(d) },
-          el('span', { class: 'screen' }, icon('display')),
-          el('span', { class: 'who' }, el('strong', {}, d.name),
-            el('small', {}, [OS[d.os], where, size].filter(Boolean).join(' · ')),
-            el('small', { class: 'state' }, !far && el('i'), [far ? '外网直连' : d.online ? '在线' : '没有搜到', d.password != null && '已记住密码'].filter(Boolean).join(' · '))),
-          el('span', { class: 'do' }, d.password != null ? '一键连接' : '连接')),
+          icon('display'),
+          el('span', { class: 'who' },
+            el('span', {}, el('strong', {}, d.name), d.code && !far ? el('small', { class: 'tag' }, '外网也能连') : null),
+            el('small', {}, [OS[d.os], where].filter(Boolean).join(' · '))),
+          el('span', { class: 'do' }, '连接')),
         known ? el('button', { class: 'forget', title: '忘掉这台电脑和它的密码', 'aria-label': `忘掉 ${d.name}`, onclick: () => this.forget(d) }, icon('close')) : null);
     };
-    this.first(SITE && !this.saved.length);
-    if (SITE) return $('devices').replaceChildren(el('div', { class: 'devices' }, ...this.list().map(device)));
-    const all = this.list(), away = all.filter((d) => !d.online);
-    $('devices').replaceChildren(...[
-      el('div', { class: 'devices' }, ...all.filter((d) => d.online).map(device)),
-      this.info.others && all.filter((d) => d.online).length < 2 && note($('rescan').disabled ? '正在搜索局域网里的其他电脑…' : '没有搜到其他电脑。请确认对方打开了 uulan 并允许被控，两台电脑在同一局域网。'),
-      away.length > 0 && heading('最近连接'),
-      away.length > 0 && el('div', { class: 'devices' }, ...away.map(device)),
-    ].filter(Boolean));
+    const all = this.list(), away = all.filter((d) => SITE || isFar(d)), here = all.filter((d) => !away.includes(d));
+    $('here').replaceChildren(...here.map(device));
+    $('away').replaceChildren(...away.map(device));
+    // (The computer that has this page is always here.)
+    $('nobody').hidden = !this.info.others || here.length > 1;
+    $('nobody').textContent = this.looked ? '没有搜到其他电脑，对方要开着 uulan' : '正在找其他电脑…';
+    $('where').hidden = !away.length;
+    $('where').setAttribute('aria-expanded', !!this.shown);
+    this.picture(!away.length || this.shown);
   }
 
   forget(d) {

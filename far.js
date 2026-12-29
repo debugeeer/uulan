@@ -54,14 +54,14 @@ const join = (...all) => {
 };
 const same = (a, b) => a.length === b.length && a.every((v, i) => v === b[i]);
 
-export const NOBODY = '找不到这台电脑。请检查设备码，并确认对方电脑开着、uulan 是新版、打开了「允许从外网直连」';
+export const NOBODY = '找不到这台电脑。请检查设备码，并确认对方电脑开着、uulan 是新版、在「本机」页打开了「外网」';
 export const NO_SERVER = '连不上用来找电脑的服务器，请检查这台设备的网络';
 export const NOT_STRAIGHT = '找到了对方，但两边的网络不允许直连。换个网络（比如手机热点）再试';
 export const NO_WEBRTC = '这个浏览器不支持直连（WebRTC），或它被插件关掉了。换一个浏览器再试';
 
-/** A 设备码 as typed (crates/core/src/code.rs): {digits, server}; null: it isn't one. */
+/** A 设备码 as typed, or the page's link with one (crates/core/src/code.rs): {digits, server}; null: it isn't one. */
 export function parseCode(typed) {
-  const m = /^([\d\s-]+)(?:@(?:https:\/\/)?([\w.-]+(?::\d{1,5})?)\/?)?\s*$/.exec(typed.trim());
+  const m = /^([\d\s-]+)(?:@(?:https:\/\/)?([\w.-]+(?::\d{1,5})?)\/?)?\s*$/.exec(typed.trim().replace(/^https:\/\/[^#]*#/, ''));
   const digits = m?.[1].replace(/\D/g, '') ?? '';
   if (digits.length !== 12 || digits[0] === '0') return null;
   const sum = [...digits].reverse().reduce((n, d, i) => n + (i % 2 ? Math.floor((d * 2) / 10) + ((d * 2) % 10) : +d), 0);
